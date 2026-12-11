@@ -1330,6 +1330,68 @@ pre.has-lang-badge {
     object-fit: contain;
 }
 
+/* Text items: the note itself in one text node — nothing is parsed. */
+.item-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.item-text-large {
+    color: #6b7280;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+/* A search that was cut short, said above its results. */
+.search-truncated {
+    color: #6b7280;
+    margin-top: 10px;
+    font-size: 13px;
+}
+
+/* A picture inside a note that did not load. */
+.img-broken {
+    display: none;
+}
+
+/* A file the browser could not make sense of, in place of its picture. */
+.thumb-broken {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 160px;
+    min-height: 48px;
+    padding: 6px 10px;
+    border: 1px dashed #d1d5db;
+    border-radius: 6px;
+    color: #6b7280;
+    font-size: 12px;
+    text-align: center;
+}
+
+/* A line at the bottom of the window for things that did not go as planned. */
+.notice-toast {
+    position: fixed;
+    bottom: 80px;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    max-width: min(90vw, 560px);
+    background: #111827;
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    z-index: 9999;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.notice-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
 /* ─── RAISE HAND TOAST ─────────────────────────────────────── */
 
 .raise-hand-toast {

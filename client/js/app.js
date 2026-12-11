@@ -159,6 +159,7 @@ function formatSize(bytes) {
 function getExpiryBadge(createdAt) {
     // if retention is null ("never"), nothing expires
     if (retention === null) return "";
+    if (!Number.isFinite(createdAt)) return "";
 
     const expiresAt = createdAt + retention;
     const remaining = expiresAt - Date.now();
@@ -229,44 +230,122 @@ marked.setOptions({
     gfm: true
 });
 
-function looksLikeMarkdown(text) {
-    return /^#{1,3} |[*_`~]|\[.+\]\(.+\)|^[-*+] |^\d+\. |^```/m.test(text);
+// Inside a note, a link opens beside the app — never in place of it — and
+// a picture is not decoded until it scrolls into view.
+if (typeof DOMPurify === "function") {
+    DOMPurify.addHook("afterSanitizeAttributes", node => {
+        if (node.tagName === "A") {
+            node.setAttribute("target", "_blank");
+            node.setAttribute("rel", "noopener noreferrer");
+        } else if (node.tagName === "IMG") {
+            node.setAttribute("loading", "lazy");
+            node.setAttribute("decoding", "async");
+        }
+    });
 }
 
+
+// Markdown is only parsed for prose-sized notes. marked's running time grows
+// with the square of the length on some inputs — a 100 KB run of "x_y" takes
+// seconds, and the whole page waits for it — so anything longer is text.
+const MAX_MARKDOWN_CHARS = 20000;
+
+// Text this large is not laid out unasked: a multi-megabyte log costs real
+// time to break into lines. The item offers to show it instead.
+const MAX_INLINE_TEXT_CHARS = 200000;
+
+// What makes a note markdown rather than text that merely contains an
+// asterisk or an underscore — a path such as my_folder/name_v2.py is text.
+// The bounded repeats keep each test close to linear in the length.
+function looksLikeMarkdown(text) {
+    if (text.length > MAX_MARKDOWN_CHARS) return false;
+    return /^(?:```|#{1,6} |(?:[-*+] |\d+\. )\S|> )/m.test(text)  // fence, heading, list, quote
+        || /\[[^\]\n]{1,300}\]\([^)\s]{1,2000}\)/.test(text)      // link
+        || /`[^`\n]{1,2000}`/.test(text)                          // inline code
+        || /\*{1,2}[^*\s][^*\n]{0,2000}\*{1,2}/.test(text)        // bold, italic
+        || /~~[^~\s][^~\n]{0,2000}~~/.test(text)                  // strikethrough
+        || /(^|[\s(])_[^_\s][^_\n]{0,2000}_(?!\w)/m.test(text);   // italic
+}
+
+// How a text item is shown. Returns an element, never an HTML string, so
+// that what someone typed cannot become markup on the way in.
 function renderText(text) {
-    if (!text) return "";
-    if (looksLikeMarkdown(text)) {
-        const html = marked.parse(text);
-        const wrap = document.createElement("div");
-        wrap.innerHTML = html;
-        wrap.querySelectorAll("pre code").forEach(el => {
+    if (typeof text !== "string") text = text == null ? "" : String(text);
+
+    if (looksLikeMarkdown(text) && typeof DOMPurify === "function") {
+        const body = document.createElement("div");
+        body.className = "markdown-body";
+        // marked passes raw HTML through; only what DOMPurify keeps is shown.
+        body.innerHTML = DOMPurify.sanitize(marked.parse(text), { USE_PROFILES: { html: true } });
+        body.querySelectorAll("pre code").forEach(el => {
             const explicit = /language-\w+/.test(el.className);
             hljs.highlightElement(el);
             addCodeBadge(el, explicit);
         });
-        return `<div class="markdown-body">${wrap.innerHTML}</div>`;
-    }
-    // plain text — escape and preserve newlines
-    const escaped = text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/\n/g, "<br>");
-
-    // collapse long plain text (more than 8 newlines)
-    const lineCount = (text.match(/\n/g) || []).length;
-    if (lineCount > 8) {
-        const id = 'expand-' + Math.random().toString(36).slice(2, 8);
-        return `<div class="item-text-collapsed" id="${id}">${escaped}</div>
-<button class="item-text-expand-btn" onclick="
-    document.getElementById('${id}').classList.remove('item-text-collapsed');
-    this.remove();
-">Show more</button>`;
+        return body;
     }
 
-    return escaped;
+    if (text.length > MAX_INLINE_TEXT_CHARS) return largeTextNotice(text);
+    return plainText(text);
 }
 
+// The text itself, in one text node: newlines and entities such as &amp;
+// survive because nothing is parsed. More than eight lines start out folded.
+function plainText(text) {
+    const body = document.createElement("div");
+    body.className = "item-text";
+    body.textContent = text;
+
+    if ((text.match(/\n/g) || []).length <= 8) return body;
+
+    body.classList.add("item-text-collapsed");
+    const more = document.createElement("button");
+    more.className = "item-text-expand-btn";
+    more.textContent = "Show more";
+    more.onclick = () => {
+        body.classList.remove("item-text-collapsed");
+        more.remove();
+    };
+
+    const wrap = document.createElement("div");
+    wrap.append(body, more);
+    return wrap;
+}
+
+function largeTextNotice(text) {
+    const box = document.createElement("div");
+    box.className = "item-text-large";
+    box.append(`A large note (${formatSize(new Blob([text]).size)} of text). `);
+
+    const show = document.createElement("button");
+    show.className = "item-text-expand-btn";
+    show.style.display = "inline";
+    show.textContent = "Show it";
+    show.onclick = () => box.replaceWith(plainText(text));
+    box.append(show);
+    return box;
+}
+
+// A note that is just a web address is shown as the link itself.
+function isLink(text) {
+    return /^https?:\/\/\S+$/i.test(text);
+}
+
+// A line at the bottom of the window for things that did not go as planned.
+function notice(message, ms = 5000) {
+    let toast = document.querySelector(".notice-toast");
+    if (!toast) {
+        toast = document.createElement("div");
+        toast.className = "notice-toast";
+        document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.classList.remove("show");
+    void toast.offsetWidth; // restart the transition
+    toast.classList.add("show");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.remove("show"), ms);
+}
 const TEXT_EXTENSIONS = [
     'txt', 'md', 'js', 'ts', 'jsx', 'tsx', 'json', 'json5',
     'css', 'html', 'htm', 'xml', 'svg', 'sh', 'bash', 'zsh',
@@ -356,6 +435,109 @@ function addCodeBadge(codeEl, explicit) {
 
 let openPreviewId = null;
 
+// WebKit and Chromium both show a PDF in an embedded viewer that holds the
+// document in memory; a very large one is offered for download instead.
+const MAX_PDF_PREVIEW_BYTES = 100 * 1024 * 1024;
+
+// highlight.js walks the text line by line, and one very long line — a
+// minified script — keeps it busy for seconds. Past these a file is shown
+// plain rather than highlighted.
+const MAX_HIGHLIGHT_CHARS = 30000;
+const MAX_HIGHLIGHT_LINE = 1500;
+
+// Why a file is not shown, with the way to get at it anyway.
+function cannotPreview(message, url) {
+    const box = document.createElement("div");
+    box.className = "preview-error";
+    box.append(message + " ");
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Open or download it here";
+    box.appendChild(link);
+    return box;
+}
+
+// A player for a video or audio file. A file this browser has no decoder for
+// — an .ogg video in Safari, say — raises an error on its source; say so
+// instead of showing a player that does nothing.
+function mediaPlayer(kind, url) {
+    const player = document.createElement(kind);
+    player.controls = true;
+    player.preload = "metadata";
+    const source = document.createElement("source");
+    source.src = url;
+    player.appendChild(source);
+    player.appendChild(document.createTextNode(`Your browser doesn't support ${kind} preview.`));
+
+    const fallback = () => {
+        if (player.dataset.failed) return;
+        player.dataset.failed = "1";
+        player.replaceWith(cannotPreview(`This browser cannot play this ${kind}.`, url));
+    };
+    player.onerror = fallback;
+    source.onerror = fallback;
+    return player;
+}
+
+async function pdfViewer(url) {
+    try {
+        const res = await fetch(url, { method: "HEAD" });
+        const size = Number(res.headers.get("content-length"));
+        if (res.ok && size > MAX_PDF_PREVIEW_BYTES) {
+            return cannotPreview("This PDF is too large to open here.", url);
+        }
+    } catch (e) { /* size unknown — let the viewer try */ }
+
+    const embed = document.createElement("embed");
+    embed.src = url;
+    embed.type = "application/pdf";
+    return embed;
+}
+
+// Text files arrive as bytes. Most are UTF-8; a byte-order mark says
+// otherwise, and bytes that are not valid UTF-8 but pair up the way Chinese
+// encodings do are read as GBK — the default of older Windows editors.
+function decodeText(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const mark = bytes[0] << 8 | bytes[1];
+    if (mark === 0xfffe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+    if (mark === 0xfeff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    } catch (e) {
+        // not UTF-8
+    }
+
+    if (isGBK(bytes)) {
+        try { return new TextDecoder("gb18030").decode(buffer); } catch (e) { /* label unsupported */ }
+    }
+    try { return new TextDecoder("windows-1252").decode(buffer); } catch (e) { /* label unsupported */ }
+    return new TextDecoder("utf-8").decode(buffer);
+}
+
+// GBK (and GB18030, GB2312) write a Chinese character as a lead byte
+// 0x81–0xFE followed by a trail byte 0x40–0xFE. Text in a Western encoding
+// leaves most of its high bytes unpaired.
+function isGBK(bytes) {
+    let pairs = 0;
+    let singles = 0;
+    for (let i = 0; i < bytes.length; i++) {
+        const lead = bytes[i];
+        if (lead < 0x81) continue; // ASCII — nothing to decide
+        const trail = bytes[i + 1] || 0;
+        if (lead <= 0xfe && trail >= 0x40 && trail !== 0x7f && trail <= 0xfe) {
+            pairs++;
+            i++;
+        } else {
+            singles++;
+        }
+    }
+    return pairs > 0 && singles <= pairs * 0.1;
+}
+
 async function togglePreview(id, url) {
     const panel = document.getElementById("preview-" + id);
     const btn = document.getElementById("prevbtn-" + id);
@@ -391,24 +573,13 @@ async function togglePreview(id, url) {
     const type = getPreviewType(url);
 
     if (type === "image") {
-        panel.innerHTML = `<img src="${url}" alt="${url}">`;
+        panel.appendChild(picture(url, url, true));
 
-    } else if (type === "video") {
-        panel.innerHTML = `
-      <video controls preload="metadata">
-        <source src="${url}">
-        Your browser doesn't support video preview.
-      </video>`;
-
-    } else if (type === "audio") {
-        panel.innerHTML = `
-      <audio controls preload="metadata">
-        <source src="${url}">
-        Your browser doesn't support audio preview.
-      </audio>`;
+    } else if (type === "video" || type === "audio") {
+        panel.appendChild(mediaPlayer(type, url));
 
     } else if (type === "pdf") {
-        panel.innerHTML = `<embed src="${url}" type="application/pdf">`;
+        panel.appendChild(await pdfViewer(url));
 
     } else if (type === "text") {
         panel.innerHTML = `<div class="preview-loading">Loading...</div>`;
@@ -422,27 +593,34 @@ async function togglePreview(id, url) {
                 panel.innerHTML = `
               <div class="preview-error">
                 File is too large to preview (${formatSize(parseInt(contentLength))}).
-                <a href="${url}" target="_blank">Open in new tab</a>
+                <a href="${url}" target="_blank" rel="noopener noreferrer">Open in new tab</a>
               </div>`;
                 return;
             }
 
-            const text = await res.text();
+            const text = decodeText(await res.arrayBuffer());
             const ext = url.split(".").pop().toLowerCase();
 
-            // markdown files — render as HTML, not syntax-highlighted raw text
-            if (ext === "md") {
-                const html = marked.parse(text);
+            // A binary file with a text extension.
+            if (text.includes("\u0000")) {
+                panel.innerHTML = "";
+                panel.appendChild(cannotPreview("This is not a text file.", url));
+                return;
+            }
+
+            // markdown files — rendered as HTML, not syntax-highlighted raw
+            // text. Past the markdown size limit they are shown as text.
+            if (ext === "md" && text.length <= MAX_MARKDOWN_CHARS && typeof DOMPurify === "function") {
                 const wrap = document.createElement("div");
                 wrap.className = "markdown-body markdown-preview";
-                wrap.innerHTML = html;
+                wrap.innerHTML = DOMPurify.sanitize(marked.parse(text), { USE_PROFILES: { html: true } });
 
                 // syntax highlight any code blocks inside
                 wrap.querySelectorAll("pre code").forEach(el => {
-            const explicit = /language-\w+/.test(el.className);
-            hljs.highlightElement(el);
-            addCodeBadge(el, explicit);
-        });
+                    const explicit = /language-\w+/.test(el.className);
+                    hljs.highlightElement(el);
+                    addCodeBadge(el, explicit);
+                });
 
                 panel.innerHTML = "";
                 panel.appendChild(wrap);
@@ -463,8 +641,12 @@ async function togglePreview(id, url) {
 
             const pre = document.createElement("pre");
             pre.appendChild(code);
-            hljs.highlightElement(code);
-            addCodeBadge(code, lang !== "plaintext"); // ext-derived language is explicit
+
+            const shownLines = truncated ? lines.slice(0, MAX_TEXT_LINES) : lines;
+            if (preview.length <= MAX_HIGHLIGHT_CHARS && shownLines.every(line => line.length <= MAX_HIGHLIGHT_LINE)) {
+                hljs.highlightElement(code);
+                addCodeBadge(code, lang !== "plaintext"); // ext-derived language is explicit
+            }
 
             panel.innerHTML = "";
             panel.appendChild(pre);
@@ -472,19 +654,16 @@ async function togglePreview(id, url) {
             if (truncated) {
                 const note = document.createElement("div");
                 note.className = "preview-truncated";
-                note.innerHTML = `Showing first ${MAX_TEXT_LINES} of ${lines.length} lines. <a href="${url}" target="_blank">View full file</a>`;
+                note.innerHTML = `Showing first ${MAX_TEXT_LINES} of ${lines.length} lines. <a href="${url}" target="_blank" rel="noopener noreferrer">View full file</a>`;
                 panel.appendChild(note);
             }
 
         } catch (err) {
-            panel.innerHTML = `
-          <div class="preview-error">
-            Could not load preview. <a href="${url}" target="_blank">Open directly</a>
-          </div>`;
+            panel.innerHTML = "";
+            panel.appendChild(cannotPreview("Could not load this preview.", url));
         }
     }
 }
-
 function safeCreateIcons(container) {
     if (typeof lucide === "undefined") return;
     requestAnimationFrame(() => {
@@ -496,17 +675,45 @@ function safeCreateIcons(container) {
     });
 }
 
+// Copy without the Clipboard API. On http://<lan address> — every visitor who
+// is not on the machine running the server — the page is not a secure
+// context and navigator.clipboard does not exist. This older call only works
+// inside the click itself, so it is made from the handler.
+function legacyCopy(text) {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(field);
+    field.select();
+    field.setSelectionRange(0, text.length);
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { /* not permitted here */ }
+    field.remove();
+    return ok;
+}
+
 function handleRowClick(el, type, value) {
-    if (type === "text") {
-        navigator.clipboard.writeText(value).then(() => {
-            el.classList.add("flash");
-            setTimeout(() => el.classList.remove("flash"), 800);
-        });
-    } else {
+    if (type !== "text") {
         const a = document.createElement("a");
         a.href = value;
-        a.download = "";
+        a.download = el._name || "";
         a.click();
+        return;
+    }
+
+    const copied = ok => {
+        if (ok) {
+            el.classList.add("flash");
+            setTimeout(() => el.classList.remove("flash"), 800);
+        } else {
+            notice("Copying is blocked by this browser — select the text instead.");
+        }
+    };
+    if (window.isSecureContext && navigator.clipboard) {
+        navigator.clipboard.writeText(value).then(() => copied(true), () => copied(legacyCopy(value)));
+    } else {
+        copied(legacyCopy(value));
     }
 }
 
@@ -519,13 +726,21 @@ document.getElementById("items").addEventListener("click", e => {
         return;
     }
 
+    // A link or a button inside the item does its own thing; the click is not
+    // also a copy.
+    if (e.target.closest("a, button")) return;
+
     const left = e.target.closest(".left");
     if (!left) return;
-    const type = left.dataset.type;
-    const value = left.dataset.value;
-    handleRowClick(left, type, value);
+    handleRowClick(left, left.dataset.type, left._value);
 });
 
+// A picture inside a note that cannot load — a link that is no longer there,
+// or markup that was stripped down to its src — is left out rather than shown
+// as a broken-image icon. `error` does not bubble, so it is caught on the way down.
+document.getElementById("items").addEventListener("error", event => {
+    if (event.target.tagName === "IMG") event.target.classList.add("img-broken");
+}, true);
 let openDropdown = null;
 
 let pendingDeleteId = null;
@@ -634,6 +849,12 @@ let unreadChannels = new Set();
 
 let uploader = localStorage.getItem("name") || "";
 
+// A name as it is shown next to every item: short plain text, whatever was
+// typed into the box. The server keeps names to this length as well.
+function cleanUserName(value) {
+    if (typeof value !== "string") return "";
+    return Array.from(value.replace(/[\u0000-\u001f\u007f]/g, " ").trim()).slice(0, 64).join("");
+}
 async function initName() {
     if (!uploader || uploader === "null" || uploader.trim() === "") {
         let suggested = "USER-" + Math.floor(Math.random() * 1000);
@@ -644,7 +865,7 @@ async function initName() {
         else if (/windows/i.test(ua)) suggested = "Windows-" + Math.floor(Math.random() * 1000);
         else if (/linux/i.test(ua)) suggested = "Linux-" + Math.floor(Math.random() * 1000);
         else suggested = "User-" + Math.floor(Math.random() * 1000);
-        uploader = prompt("Your name?", suggested) || suggested;
+        uploader = cleanUserName(prompt("Your name?", suggested)) || suggested;
         localStorage.setItem("name", uploader);
     }
     document.getElementById("who").innerText = uploader;
@@ -712,29 +933,80 @@ function fileUrl(item) {
     return "/uploads/" + stored.split("/").map(encodeURIComponent).join("/");
 }
 
-function buildItemContent(i) {
-    if (i.type === "file") {
-        const isImg = i.filename.match(/\.(jpg|png|jpeg|gif)$/i);
-        const sizeLabel = formatSize(i.size);
-        const sizeClass = getSizeTag(i.size);
-        const sizeTag = sizeClass
-            ? `<span class="size-tag ${sizeClass}">${sizeLabel}</span>`
-            : sizeLabel
-                ? `<span style="font-size:11px;color:#9ca3af;margin-left:6px;">${sizeLabel}</span>`
-                : "";
+// The name a file was shared under. Stored names carry a prefix that keeps
+// them apart on disk ("<time>-<id>-", or "<time>-" for files from before).
+function displayName(item) {
+    return String(item.filename || "")
+        .replace(/^\d{13}-[0-9a-f]{6}-/, "")
+        .replace(/^\d{13}-/, "") || "file";
+}
 
+function sizeTagElement(size) {
+    const label = formatSize(size);
+    if (!label) return null;
+
+    const span = document.createElement("span");
+    const tone = getSizeTag(size);
+    if (tone) span.className = "size-tag " + tone;
+    else span.style.cssText = "font-size:11px;color:#9ca3af;margin-left:6px;";
+    span.textContent = label;
+    return span;
+}
+
+// An <img> for a stored file. Browsers decode a 200-megapixel image at a
+// fraction of its size when it is only drawn this small, so the original is
+// used as is — off the main path (lazy, async), and with a fallback for a
+// file the browser cannot make sense of: truncated, or a header that lies
+// about its size.
+function picture(url, name, full) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = name;
+    img.loading = "lazy";
+    img.decoding = "async";
+    if (!full) img.style.cssText = "max-width:200px;border-radius:6px";
+    img.onerror = () => {
+        if (full) return img.replaceWith(cannotPreview("This image cannot be displayed.", url));
+        const note = document.createElement("span");
+        note.className = "thumb-broken";
+        note.textContent = "Image cannot be displayed";
+        img.replaceWith(note);
+    };
+    return img;
+}
+
+function buildItemContent(i) {
+    const content = document.createDocumentFragment();
+
+    if (i.type === "file") {
+        const name = displayName(i);
         const url = fileUrl(i);
 
-        if (isImg) {
-            return `<img src="${url}" style="max-width:200px;border-radius:6px"><br>
-                <a href="${url}" target="_blank">${i.filename}</a>${sizeTag}`;
+        if (/\.(jpe?g|png|gif)$/i.test(name)) {
+            content.appendChild(picture(url, name, false));
+            content.appendChild(document.createElement("br"));
         }
-        return `<a href="${url}" target="_blank">${i.filename}</a>${sizeTag}`;
+
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = name;
+        content.appendChild(link);
+        return content;
     }
 
-    const isLink = i.content && i.content.startsWith("http");
-    if (isLink) return `<a href="${i.content}" target="_blank">${i.content}</a>`;
-    return renderText(i.content);
+    const text = String(i.content == null ? "" : i.content);
+    if (isLink(text)) {
+        const link = document.createElement("a");
+        link.href = text;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = text;
+        return link;
+    }
+    content.appendChild(renderText(text));
+    return content;
 }
 
 function buildItemEl(i) {
@@ -750,36 +1022,24 @@ function buildItemEl(i) {
     }
     div.dataset.itemId = i.id;
 
-    const content = buildItemContent(i);
     const isFile = i.type === "file";
-    const dataValue = isFile
-        ? fileUrl(i)
-        : (i.content || "").replace(/"/g, "&quot;");
-    const tooltip = isFile ? "Click to download" : "Click to copy";
-
+    const url = isFile ? fileUrl(i) : "";
     // contextual slot — preview for files, edit for text, nothing otherwise
-    const contextualBtn = getPreviewType(i.filename) !== "none" && getPreviewType(i.filename) !== "image"
+    const kind = getPreviewType(i.filename);
+    const contextualBtn = isFile && kind !== "none" && kind !== "image"
         ? `<button class="icon-btn" id="prevbtn-${i.id}"
-           data-preview-id="${i.id}" data-preview-url="${escapeHtml(fileUrl(i))}"
+           data-preview-id="${i.id}" data-preview-url="${escapeHtml(url)}"
            title="Preview"><i data-lucide="eye"></i></button>`
         : !isFile
             ? `<button class="icon-btn" onclick="editContent(${i.id})" title="Edit content"><i data-lucide="pencil-line"></i></button>`
             : "";
 
-    const titleHtml = i.title
-        ? `<div class="item-title" id="item-title-${i.id}">${escapeHtml(i.title)}</div>`
-        : `<div class="item-title" id="item-title-${i.id}" style="display:none"></div>`;
-
     div.innerHTML = `
     <div class="item-top">
-        <div class="left"
-             data-tooltip="${tooltip}"
-             data-type="${isFile ? "file" : "text"}"
-             data-value="${dataValue}">
-            ${titleHtml}
-            ${content}
+        <div class="left">
+            <div class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></div>
             <div class="meta">
-                ${i.uploader}
+                <span class="uploader"></span>
                 <span class="seen-count" id="seen-${i.id}" style="display:none">👁 <span class="seen-num"></span></span>
                 ${getExpiryBadge(i.created_at)}
             </div>
@@ -793,7 +1053,7 @@ function buildItemEl(i) {
                 <i data-lucide="trash-2"></i>
             </button>
             <div class="more-wrapper">
-                <button class="icon-btn more-btn" onclick="toggleMoreMenu(event, ${i.id}, '${i.channel}')" title="More">
+                <button class="icon-btn more-btn" title="More">
                     <i data-lucide="more-vertical"></i>
                 </button>
                 <div class="more-dropdown">
@@ -809,10 +1069,31 @@ function buildItemEl(i) {
     </div>
     <div class="preview-panel" id="preview-${i.id}"></div>`;
 
+    // Everything users typed goes in as text, never through the HTML parser:
+    // a name or a note may hold quotes, "<", or "&amp;", and a note has to
+    // come back out character for character when it is copied.
+    const left = div.querySelector(".left");
+    left.dataset.type = isFile ? "file" : "text";
+    left.dataset.tooltip = isFile ? "Click to download" : "Click to copy";
+    left._value = isFile ? url : String(i.content == null ? "" : i.content);
+    left._name = isFile ? displayName(i) : "";
+    left.querySelector(".item-title").textContent = String(i.title == null ? "" : i.title);
+    left.querySelector(".uploader").textContent = String(i.uploader == null ? "" : i.uploader);
+
+    const body = buildItemContent(i);
+    if (isFile) {
+        const tag = sizeTagElement(i.size);
+        if (tag) body.appendChild(tag);
+    }
+    left.insertBefore(body, left.querySelector(".meta"));
+
+    // The channel is the item's own text: not spliced into an inline handler.
+    const channel = String(i.channel == null ? "" : i.channel);
+    div.querySelector(".more-btn").onclick = e => toggleMoreMenu(e, i.id, channel);
+
     seenObserver.observe(div);
     return div;
 }
-
 function editTitle(id) {
     const titleEl = document.getElementById("item-title-" + id);
     if (!titleEl) return;
@@ -879,8 +1160,8 @@ function editContent(id) {
     const leftEl = itemEl.querySelector(".left");
     if (!leftEl) return;
 
-    // grab current raw content from data-value
-    const current = leftEl.dataset.value || "";
+    // the current text, exactly as it was shared
+    const current = leftEl._value || "";
 
     // find the content node — everything except .meta and .item-title
     const metaEl = leftEl.querySelector(".meta");
@@ -927,7 +1208,7 @@ function editContent(id) {
 
         if (!res.ok) { done = false; restore(); return; }
 
-        leftEl.dataset.value = newContent;
+        leftEl._value = newContent;
         restoreWithContent(newContent);
     }
 
@@ -940,22 +1221,19 @@ function editContent(id) {
     function restoreWithContent(text) {
         textarea.remove();
 
-        const isLink = text.startsWith("http");
         let node;
-        if (isLink) {
+        if (isLink(text)) {
             node = document.createElement("a");
             node.href = text;
             node.target = "_blank";
-            node.innerText = text;
+            node.rel = "noopener noreferrer";
+            node.textContent = text;
         } else {
-            const wrap = document.createElement("div");
-            wrap.innerHTML = renderText(text);
-            node = wrap;
+            node = renderText(text);
         }
 
         leftEl.insertBefore(node, metaEl);
     }
-
     textarea.addEventListener("keydown", e => {
         // Ctrl+Enter or Cmd+Enter saves
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -995,32 +1273,84 @@ function renderMore(data) {
     safeCreateIcons(el);
 }
 
-function renderGrouped(data) {
+// What a search draws at most. The server already keeps to fewer; this is for
+// a page opened against a server that does not.
+const MAX_SEARCH_RESULTS = 200;
+
+function renderGrouped(data, truncated = false) {
     const el = document.getElementById("items");
     el.innerHTML = "";
 
+    if (!Array.isArray(data)) data = [];
+    if (data.length > MAX_SEARCH_RESULTS) {
+        data = data.slice(0, MAX_SEARCH_RESULTS);
+        truncated = true;
+    }
     if (!data.length) {
         el.innerHTML = "<div style='color:#6b7280;margin-top:10px;'>No results</div>";
         return;
     }
 
-    const grouped = {};
+    if (truncated) {
+        // Said in the list itself, where the end of the results is looked for.
+        const note = document.createElement("div");
+        note.className = "search-truncated";
+        note.textContent = `Showing the first ${data.length} matches — a more specific search finds the rest.`;
+        el.appendChild(note);
+    }
+
+    const grouped = Object.create(null);
     data.forEach(item => {
-        if (!grouped[item.channel]) grouped[item.channel] = [];
-        grouped[item.channel].push(item);
+        const ch = String(item.channel == null ? "" : item.channel);
+        if (!grouped[ch]) grouped[ch] = [];
+        grouped[ch].push(item);
     });
 
     Object.keys(grouped).forEach(ch => {
         const section = document.createElement("div");
         section.style.marginTop = "20px";
-        section.innerHTML = `
-        <div style="font-size:13px;font-weight:600;color:#6b7280;margin-bottom:8px;">
-            ${ch.toUpperCase()}
-        </div>`;
+
+        const heading = document.createElement("div");
+        heading.style.cssText = "font-size:13px;font-weight:600;color:#6b7280;margin-bottom:8px;";
+        heading.textContent = ch.toUpperCase();
+        section.appendChild(heading);
+
         grouped[ch].forEach(i => section.appendChild(buildItemEl(i)));
         el.appendChild(section);
     });
     safeCreateIcons(el); // once after all sections appended, not inside the loop
+}
+
+// A note goes as JSON only up to the server's body limit (100 KB). Past it
+// the same text is shared as a file, which has a limit of its own.
+const INLINE_TEXT_LIMIT = 90 * 1024;
+
+function failureNotice(res, verb = "shared") {
+    if (!res) return `Not ${verb} — no connection to the server.`;
+    if (res.status === 429) return `Not ${verb} — the server asks for a pause. Try again in a few minutes.`;
+    if (res.status === 401) return `Not ${verb} — the session has expired. Reload the page.`;
+    return `Not ${verb} — the server said no (${res.status}).`;
+}
+
+async function postText(text) {
+    if (new Blob([text]).size > INLINE_TEXT_LIMIT) return shareAsFile(text);
+
+    const res = await fetch("/text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: text, channel, uploader })
+    }).catch(() => null);
+
+    if (res && res.ok) return true;
+    if (res && res.status === 413) return shareAsFile(text);
+    notice(failureNotice(res));
+    return false;
+}
+
+function shareAsFile(text) {
+    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    notice("Too long for a note — sharing it as a text file instead.");
+    return uploadFiles([new File([text], `note-${stamp}.txt`, { type: "text/plain" })], channel);
 }
 
 async function sendText() {
@@ -1028,15 +1358,9 @@ async function sendText() {
     const text = input.value.trim();
     if (!text) return;
 
-    await fetch("/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: text, channel, uploader })
-    });
-
-    input.value = "";
+    // Kept in the box when it did not go through, so nothing typed is lost.
+    if (await postText(text) && input.value.trim() === text) input.value = "";
 }
-
 function handleEnter(e) {
     if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -1045,7 +1369,7 @@ function handleEnter(e) {
 }
 
 function changeName() {
-    const n = prompt("Enter name:");
+    const n = cleanUserName(prompt("Enter name:"));
     if (!n) return;
     uploader = n;
     localStorage.setItem("name", n);
@@ -1243,7 +1567,7 @@ socket.on("item-updated", ({ id, title, content, edited_at }) => {
         // only update if not currently being edited
         if (leftEl.querySelector(".edit-textarea")) return;
 
-        leftEl.dataset.value = content;
+        leftEl._value = content;
 
         const metaEl = leftEl.querySelector(".meta");
         const titleEl = leftEl.querySelector(".item-title");
@@ -1251,21 +1575,19 @@ socket.on("item-updated", ({ id, title, content, edited_at }) => {
             if (n !== metaEl && n !== titleEl) n.remove();
         });
 
-        const isLink = content.startsWith("http");
-        if (isLink) {
-            const a = document.createElement("a");
-            a.href = content;
-            a.target = "_blank";
-            a.innerText = content;
-            leftEl.insertBefore(a, metaEl);
+        let node;
+        if (isLink(content)) {
+            node = document.createElement("a");
+            node.href = content;
+            node.target = "_blank";
+            node.rel = "noopener noreferrer";
+            node.textContent = content;
         } else {
-            const wrap = document.createElement("div");
-            wrap.innerHTML = renderText(content);
-            leftEl.insertBefore(wrap, metaEl);
+            node = renderText(content);
         }
+        leftEl.insertBefore(node, metaEl);
     }
 });
-
 socket.on("seen-update", ({ id, count }) => {
     const el = document.getElementById("seen-" + id);
     if (!el) return;
@@ -1278,6 +1600,12 @@ socket.on("seen-update", ({ id, count }) => {
 socket.on("user-count", count => {
     const el = document.getElementById("onlineCount");
     if (el) el.textContent = `● ${count} online`;
+});
+
+socket.on("connect_error", err => {
+    // The server restarted and dropped the session: this page is a
+    // visitor again and has to sign back in.
+    if (err && err.message === "Unauthorized") window.location.href = "/login";
 });
 
 socket.on("item-moved", ({ id, channel: toChannel }) => {
@@ -1328,10 +1656,23 @@ socket.on("channel-pin-update", ({ name, pinned }) => {
     }
 });
 
-document.getElementById("search").addEventListener("input", async e => {
-    const q = e.target.value.trim();
+// Searching on every keystroke floods the server, and lets an older, slower
+// answer land on top of a newer one: wait for a pause, and keep only the
+// answer that still matches the question in the box.
+let searchTimer = null;
+let searchSeq = 0;
+
+document.getElementById("search").addEventListener("input", e => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => runSearch(e.target.value), 200);
+});
+
+async function runSearch(raw) {
+    const q = raw.trim();
+    const box = document.getElementById("search");
 
     if (!q) {
+        searchSeq++; // whatever is still in flight is no longer the question
         document.getElementById("loadMoreWrapper").style.display = "none";
         highlight();
         load();
@@ -1343,12 +1684,16 @@ document.getElementById("search").addEventListener("input", async e => {
 
     document.getElementById("loadMoreWrapper").style.display = "none";
 
-    const res = await fetch(`/search/${q}`);
-    const data = await res.json();
-    renderGrouped(data);
-});
+    const seq = ++searchSeq;
+    // The query is a path segment: a "/", "?" or "%" typed into the box has
+    // to arrive as text.
+    const res = await fetch(`/search/${encodeURIComponent(q)}`).catch(() => null);
+    if (!res || !res.ok) return;
 
-
+    const data = await res.json().catch(() => []);
+    if (seq !== searchSeq || box.value.trim() !== q) return;
+    renderGrouped(data, res.headers.get("x-search-truncated") === "1");
+}
 document.addEventListener("paste", async e => {
     const active = document.activeElement;
 
@@ -1378,16 +1723,12 @@ document.addEventListener("paste", async e => {
     const text = e.clipboardData.getData("text");
     if (!text) return;
 
-    await fetch("/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            content: text,
-            channel,
-            uploader
-        })
-    });
+    await postText(text);
 });
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 async function uploadFiles(files, overrideChannel) {
     if (!files || !files.length) return;
@@ -1398,87 +1739,104 @@ async function uploadFiles(files, overrideChannel) {
 
     const total = files.length;
     const targetChannel = overrideChannel || channel; // capture at start, won't change if user switches
+    status.style.display = "block";
 
+    let shared = 0;
     for (let i = 0; i < total; i++) {
         const file = files[i];
-
-        status.style.display = "block";
         bar.style.width = "0%";
         text.innerText = total > 1
             ? `Uploading ${i + 1} of ${total} · ${file.name}`
             : `Uploading: ${file.name}`;
 
-        await new Promise((resolve) => {
-            const form = new FormData();
-            form.append("file", file);
-            form.append("channel", targetChannel);
-            form.append("uploader", uploader);
+        let outcome = await sendFile(file, targetChannel, bar);
+        if (outcome.status === 429) {
+            // The server takes 60 drops per 5 minutes from one address — a
+            // folder of photos is more than that. Wait for the window to
+            // open and try this file once more.
+            const wait = Math.min(outcome.retryAfter || 30, 300);
+            text.innerText = `Limit reached — continuing in ${wait}s · ${file.name}`;
+            await sleep((wait + 1) * 1000);
+            outcome = await sendFile(file, targetChannel, bar);
+        }
 
-            const xhr = new XMLHttpRequest();
-            xhr.open("POST", "/upload", true);
-
-            // Stall detection — if no progress for 30s, the connection is dead.
-            // We don't use xhr.timeout because that would kill legitimate large
-            // file uploads on slow LANs.
-            // Instead we track the last progress event and abort if nothing moves for 30 seconds.
-            const STALL_MS = 30_000;
-            let stallTimer = null;
-
-            function resetStallTimer() {
-                clearTimeout(stallTimer);
-                stallTimer = setTimeout(() => {
-                    xhr.abort();
-                    text.innerText = `⚠ ${file.name} stalled — skipped`;
-                    bar.style.width = "0%";
-                    setTimeout(resolve, 1200);
-                }, STALL_MS);
-            }
-
-            xhr.upload.onprogress = e => {
-                if (e.lengthComputable) {
-                    bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
-                }
-                resetStallTimer(); // data is moving, push the timer out
-            };
-
-            xhr.onload = () => {
-                clearTimeout(stallTimer);
-                if (xhr.status === 413) {
-                    text.innerText = `⚠ ${file.name} is too large — skipped`;
-                    bar.style.width = "0%";
-                    setTimeout(resolve, 1200);
-                    return;
-                }
-                if (navigator.vibrate) navigator.vibrate([50]);
-                resolve();
-            };
-
-            xhr.onerror = () => {
-                clearTimeout(stallTimer);
-                text.innerText = `⚠ ${file.name} failed — skipped`;
-                bar.style.width = "0%";
-                setTimeout(resolve, 1200);
-            };
-
-            xhr.onabort = () => {
-                clearTimeout(stallTimer);
-                // ontimeout/stall already set the message — only handle
-                // explicit user-triggered aborts here if we add a cancel
-                // button in future. For now just resolve to unblock queue.
-                resolve();
-            };
-
-            resetStallTimer(); // start timer — covers stall before first progress
-            xhr.send(form);
-        });
+        let pause = 0;
+        if (outcome.status >= 200 && outcome.status < 300) {
+            shared++;
+            if (navigator.vibrate) navigator.vibrate([50]);
+        } else if (outcome.status === 413) {
+            bar.style.width = "0%";
+            text.innerText = `⚠ ${file.name} is too large — skipped`;
+            pause = 1500;
+        } else {
+            bar.style.width = "0%";
+            const reason = outcome.error || (outcome.status ? `HTTP ${outcome.status}` : "no connection");
+            text.innerText = `⚠ ${file.name} was not accepted: ${reason}`;
+            pause = Math.min(1500 + reason.length * 60, 6000);
+        }
+        if (total > 1 && i < total - 1) await sleep(pause);
     }
 
+    if (shared < total) await sleep(1500);
+    if (total > 1 && shared < total) notice(`${shared} of ${total} files shared`);
     status.style.display = "none";
     fileInput.value = "";
     // socket new-item handles DOM update in real time — no reload needed
 }
 
+// One file over the wire. Resolves with the HTTP status (0 when the
+// connection failed), the server's reason when it said no, and the pause it
+// asks for when it is limiting.
+function sendFile(file, targetChannel, bar) {
+    return new Promise(resolve => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("channel", targetChannel);
+        form.append("uploader", uploader);
 
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/upload", true);
+
+        // Stall detection — if no progress for 30s, the connection is dead.
+        // We don't use xhr.timeout because that would kill legitimate large
+        // file uploads on slow LANs. Instead we track the last progress event
+        // and abort if nothing moves for 30 seconds.
+        const STALL_MS = 30_000;
+        let stalled = false;
+        let stallTimer = null;
+        const settle = result => {
+            clearTimeout(stallTimer);
+            resolve(result);
+        };
+
+        function resetStallTimer() {
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+                stalled = true;
+                xhr.abort();
+            }, STALL_MS);
+        }
+
+        xhr.upload.onprogress = e => {
+            if (e.lengthComputable) {
+                bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
+            }
+            resetStallTimer(); // data is moving, push the timer out
+        };
+
+        xhr.onload = () => {
+            let error = "";
+            try { error = String(JSON.parse(xhr.responseText).error || ""); } catch (e) { /* not JSON */ }
+            settle({ status: xhr.status, error, retryAfter: Number(xhr.getResponseHeader("Retry-After")) });
+        };
+
+        xhr.onerror = () => settle({ status: 0, error: "" });
+        xhr.onabort = () => settle({ status: 0, error: stalled ? "the transfer stalled" : "cancelled" });
+
+        resetStallTimer(); // start timer — covers stall before first progress
+        xhr.send(form);
+    });
+}
 const overlay = document.getElementById("dragOverlay");
 let dragCounter = 0;
 
@@ -1538,7 +1896,8 @@ document.getElementById("addChannelBtnDesktop").onclick = addChannelHandler();
 async function loadChannels() {
     const res = await fetch("/channels");
     const data = await res.json();
-    channels = data; // [{ id, name, pinned }]
+    // A failed request answers with an error object, not with a list.
+    channels = Array.isArray(data) ? data : []; // [{ id, name, pinned }]
     if (!channel && channels.length) channel = channels[0].name;
     renderChannels();
     highlight();
