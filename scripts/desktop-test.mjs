@@ -17,7 +17,7 @@
 import { killLeftovers, removeTempHomes, roundFailed, summary, tempHomes } from "../desktop/test/harness.mjs";
 
 const wanted = process.argv.slice(2);
-const rounds = wanted.length ? wanted : ["smoke", "boundaries", "preview", "volume", "lifecycle"];
+const rounds = wanted.length ? wanted : ["smoke", "boundaries", "preview", "volume", "compose", "lifecycle"];
 
 try {
   for (const name of rounds) {

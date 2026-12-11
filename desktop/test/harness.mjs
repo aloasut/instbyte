@@ -603,16 +603,40 @@ class Page {
     this.label = label;
   }
 
-  /** Resolves once a page with this label has loaded and `accept` likes it. */
-  async waitHello(accept = () => true, timeout = 30_000) {
+  /** Resolves once a page with this label has loaded and `accept` likes it.
+   *  On first run the page then asks for a name before it shows anything.
+   *  Unless `signIn` is false, the question is answered here — a round drives
+   *  the page as someone who has been here before sees it. */
+  async waitHello(accept = () => true, timeout = 30_000, { signIn = true } = {}) {
     const deadline = Date.now() + timeout;
     let seen = this.controller.pages.get(this.label)?.helloAt || 0;
     while (Date.now() < deadline) {
       const page = this.controller.pages.get(this.label);
-      if (page && page.helloAt >= seen && accept(page)) return page;
+      if (page && page.helloAt >= seen && accept(page)) {
+        if (signIn) await this.signIn();
+        return page;
+      }
       await sleep(100);
     }
     throw new Error(`no "${this.label}" page showed up within ${timeout} ms`);
+  }
+
+  /** Answer the first-run question for a name, if the page is asking. */
+  async signIn(name = "Tester") {
+    const asked = '!!document.querySelector(".modal-input") || !document.getElementById("who") || document.getElementById("who").innerText.trim() !== ""';
+    try {
+      await this.waitFor(asked, 6_000, 100);
+    } catch {
+      return false; // nothing asked, nothing shown yet
+    }
+    return this.eval(`(() => {
+      const field = document.querySelector(".modal-input");
+      const title = document.querySelector(".modal-title");
+      if (!field || !title || title.textContent !== "Your name?") return false;
+      field.value = ${JSON.stringify(name)};
+      document.querySelector(".modal-ok").click();
+      return true;
+    })()`, 5_000);
   }
 
   eval(code, timeout) {

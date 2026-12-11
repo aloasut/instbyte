@@ -231,7 +231,10 @@ export async function run() {
 
       for (const name of ["paths", "underscores-50kb", "link-injection", "sql-like", "control-chars", "cjk-emoji-rtl", "newlines"]) {
         const item = byName[name];
-        check(item && item.text === NOTES.find(note => note.name === name).content, `${name} is plain text, nothing parsed`);
+        const content = NOTES.find(note => note.name === name).content;
+        // Character for character — only a line break written as a bare CR is
+        // shown as the LF it was meant as. What a click copies is the original.
+        check(item && item.value === content && item.text === content.replace(/\r(?!\n)/g, "\n"), `${name} is plain text, nothing parsed`);
       }
 
       const copied = await inPage(COPY, entities.id);
