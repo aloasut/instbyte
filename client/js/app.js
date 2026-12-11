@@ -275,8 +275,10 @@ function renderText(text) {
     if (looksLikeMarkdown(text) && typeof DOMPurify === "function") {
         const body = document.createElement("div");
         body.className = "markdown-body";
-        // marked passes raw HTML through; only what DOMPurify keeps is shown.
-        body.innerHTML = DOMPurify.sanitize(marked.parse(text), { USE_PROFILES: { html: true } });
+        // `breaks`: a line someone ended stays ended — a note reads as it was
+        // typed, not reflowed into a paragraph. marked passes raw HTML
+        // through; only what DOMPurify keeps is shown.
+        body.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks: true }), { USE_PROFILES: { html: true } });
         body.querySelectorAll("pre code").forEach(el => {
             const explicit = /language-\w+/.test(el.className);
             hljs.highlightElement(el);
@@ -290,9 +292,15 @@ function renderText(text) {
 }
 
 // The text itself, in one text node: newlines and entities such as &amp;
-// survive because nothing is parsed. More than eight lines start out folded.
+// survive because nothing is parsed. A line break written as a bare CR —
+// what some terminals and old Macs send — is shown as the line break it
+// was meant as: browsers draw a CR on its own as a space. CRLF and LF are
+// left as they are. More than eight lines start out folded.
 function plainText(text) {
+    text = text.replace(/\r(?!\n)/g, "\n");
     const body = document.createElement("div");
+    body.className = "item-text";
+    body.textContent = text;
     body.className = "item-text";
     body.textContent = text;
 
@@ -346,7 +354,124 @@ function notice(message, ms = 5000) {
     clearTimeout(toast._timer);
     toast._timer = setTimeout(() => toast.classList.remove("show"), ms);
 }
-const TEXT_EXTENSIONS = [
+
+/* ── Asking in the page ─────────────────────────────────────────
+   `prompt`, `confirm` and `alert` cannot be used here. Inside the desktop app
+   its webview shows no panels for them: a prompt answers null at once — which
+   is why "+" did nothing for a channel there — an alert is dropped, and a
+   confirm hands back a promise, which is always truthy, so nothing was ever
+   really confirmed. These ask in the page itself, the same everywhere. */
+
+let dialogTurn = Promise.resolve();
+
+const dialogOpen = () => !!document.querySelector(".modal-overlay");
+
+/** One question at a time; a second one waits for the first to be answered.
+ *  Resolves to the text typed, or null when cancelled — for a question with
+ *  no text field, to true or false. */
+function openDialog({ title, message = "", value, placeholder = "", maxLength = 200, ok = "OK", cancel = "Cancel", danger = false }) {
+    const asks = typeof value === "string";
+    const fallback = asks ? null : false;
+
+    const answer = dialogTurn.then(() => new Promise(resolve => {
+        const overlay = document.createElement("div");
+        overlay.className = "modal-overlay";
+        const box = document.createElement("div");
+        box.className = "modal";
+        box.setAttribute("role", "dialog");
+        box.setAttribute("aria-modal", "true");
+
+        function onKey(e) {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                close(fallback);
+            } else if (e.key === "Enter" && !e.shiftKey) {
+                // An input method owns the Enter that confirms what was typed.
+                if (e.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                e.stopPropagation();
+                close(asks ? field.value : true);
+            }
+        }
+        const close = result => {
+            document.removeEventListener("keydown", onKey, true);
+            overlay.remove();
+            resolve(result);
+        };
+
+        const heading = document.createElement("div");
+        heading.className = "modal-title";
+        heading.textContent = title;
+        box.appendChild(heading);
+
+        if (message) {
+            const text = document.createElement("div");
+            text.className = "modal-message";
+            text.textContent = message;
+            box.appendChild(text);
+        }
+
+        let field = null;
+        if (asks) {
+            field = document.createElement("input");
+            field.type = "text";
+            field.className = "modal-input";
+            field.value = value;
+            field.placeholder = placeholder;
+            field.maxLength = maxLength;
+            field.autocomplete = "off";
+            field.spellcheck = false;
+            box.appendChild(field);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "modal-actions";
+        if (cancel) {
+            const no = document.createElement("button");
+            no.type = "button";
+            no.className = "modal-btn";
+            no.textContent = cancel;
+            no.onclick = () => close(fallback);
+            actions.appendChild(no);
+        }
+        const yes = document.createElement("button");
+        yes.type = "button";
+        yes.className = "modal-btn modal-ok" + (danger ? " modal-danger" : "");
+        yes.textContent = ok;
+        yes.onclick = () => close(asks ? field.value : true);
+        actions.appendChild(yes);
+        box.appendChild(actions);
+
+        // A click on the dimmed page around the box is a Cancel.
+        overlay.addEventListener("mousedown", e => { if (e.target === overlay) close(fallback); });
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        document.addEventListener("keydown", onKey, true);
+        if (field) {
+            field.focus();
+            field.select();
+        } else {
+            yes.focus();
+        }
+    }));
+
+    dialogTurn = answer.catch(() => {});
+    return answer;
+}
+
+/** A text; null when cancelled. */
+const askText = options => openDialog({ value: "", ...options, cancel: options.cancel === undefined ? "Cancel" : options.cancel });
+/** A yes or a no. */
+const askConfirm = options => openDialog({ ...options, danger: !!options.danger });
+/** Something to be read before going on. */
+const say = (message, title = "Instbyte") => openDialog({ title, message, cancel: null });
+
+// What the server said no with, whatever shape it came in.
+async function serverSays(res) {
+    const err = await res.json().catch(() => null);
+    return (err && typeof err.error === "string" && err.error) || `The server said no (${res.status}).`;
+}const TEXT_EXTENSIONS = [
     'txt', 'md', 'js', 'ts', 'jsx', 'tsx', 'json', 'json5',
     'css', 'html', 'htm', 'xml', 'svg', 'sh', 'bash', 'zsh',
     'py', 'rb', 'php', 'java', 'c', 'cpp', 'h', 'cs', 'go',
@@ -865,7 +990,12 @@ async function initName() {
         else if (/windows/i.test(ua)) suggested = "Windows-" + Math.floor(Math.random() * 1000);
         else if (/linux/i.test(ua)) suggested = "Linux-" + Math.floor(Math.random() * 1000);
         else suggested = "User-" + Math.floor(Math.random() * 1000);
-        uploader = cleanUserName(prompt("Your name?", suggested)) || suggested;
+        const chosen = await askText({
+            title: "Your name?",
+            message: "It is shown next to everything you share.",
+            value: suggested, ok: "Start", maxLength: 64
+        });
+        uploader = cleanUserName(chosen) || suggested;
         localStorage.setItem("name", uploader);
     }
     document.getElementById("who").innerText = uploader;
@@ -1359,17 +1489,44 @@ async function sendText() {
     if (!text) return;
 
     // Kept in the box when it did not go through, so nothing typed is lost.
-    if (await postText(text) && input.value.trim() === text) input.value = "";
+    if (await postText(text) && input.value.trim() === text) {
+        input.value = "";
+        fitComposer();
+    }
 }
+const composer = document.getElementById("msg");
+
+// The box is as tall as what is in it — one line to begin with — up to half
+// the window; past that it scrolls. Measured afresh from the text every time,
+// so it shrinks again after sending.
+function fitComposer() {
+    const limit = Math.round(window.innerHeight / 2);
+    composer.style.height = "auto";
+    const wanted = composer.scrollHeight + composer.offsetHeight - composer.clientHeight;
+    composer.style.height = Math.min(wanted, limit) + "px";
+    composer.style.overflowY = wanted > limit ? "auto" : "hidden";
+}
+
+composer.addEventListener("input", fitComposer);
+window.addEventListener("resize", fitComposer);
+
 function handleEnter(e) {
-    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    // An input method owns the Enter that confirms what was typed.
+    if (e.isComposing || e.keyCode === 229) return;
+    // Enter sends. Shift+Enter is left to the box itself: a new line, as in a
+    // text editor. Ctrl/Cmd+Enter is the document's own shortcut for sending.
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         sendText();
     }
 }
-
-function changeName() {
-    const n = cleanUserName(prompt("Enter name:"));
+async function changeName() {
+    const chosen = await askText({
+        title: "Your name",
+        message: "It is shown next to everything you share.",
+        value: uploader, ok: "Save", maxLength: 64
+    });
+    const n = cleanUserName(chosen);
     if (!n) return;
     uploader = n;
     localStorage.setItem("name", n);
@@ -1397,6 +1554,45 @@ async function toggleQR() {
     }
 }
 
+/* ── Joining from another device ─────────────────────────────── */
+
+// The address as a QR code, made on the page — no network call.
+function qrDataUrl(text, cell, margin) {
+    if (typeof qrcode !== "function") return "";
+    try {
+        const qr = qrcode(0, "M"); // type 0 = auto-size, "M" error correction
+        qr.addData(text);
+        qr.make();
+        return qr.createDataURL(cell, margin);
+    } catch (e) {
+        return "";
+    }
+}
+
+// At the bottom of the page: how another machine joins. The address is the
+// server's own on the network — localhost would reach only this computer.
+function showJoinGuide(info) {
+    const url = info && info.url;
+    if (typeof url !== "string" || !document.getElementById("joinGuide")) return;
+
+    const link = document.getElementById("joinUrl");
+    link.textContent = url;
+    link.href = url;
+
+    document.getElementById("joinPassphrase").hidden = !info.hasAuth;
+    const image = document.getElementById("joinQr");
+    image.src = qrDataUrl(url, 5, 8);
+    image.hidden = !image.src;
+
+    document.getElementById("joinCopy").onclick = () => {
+        const copied = ok => notice(ok ? "Address copied" : "Copying is blocked by this browser — select it instead.");
+        if (window.isSecureContext && navigator.clipboard) {
+            navigator.clipboard.writeText(url).then(() => copied(true), () => copied(legacyCopy(url)));
+        } else {
+            copied(legacyCopy(url));
+        }
+    };
+}
 document.addEventListener("click", e => {
     const widget = document.querySelector(".qr-widget");
     if (!widget.contains(e.target)) {
@@ -1413,7 +1609,11 @@ fileInput.onchange = () => {
 async function del(id, pinned) {
     // pinned items keep confirm dialog
     if (pinned) {
-        const confirmed = confirm("This item is pinned. Are you sure you want to delete it?");
+        const confirmed = await askConfirm({
+            title: "Delete a pinned item?",
+            message: "This item is pinned. Delete it anyway?",
+            ok: "Delete", danger: true
+        });
         if (!confirmed) return;
         await fetch("/item/" + id, { method: "DELETE" });
         return;
@@ -1697,8 +1897,9 @@ async function runSearch(raw) {
 document.addEventListener("paste", async e => {
     const active = document.activeElement;
 
-    // if user is typing in input, don't auto-send
-    if (active && active.id === "msg") return;
+    // A paste into a text field — the box, a title being edited, a dialog —
+    // goes into that field; it is not shared.
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
 
     // check for image in clipboard first
     const items = e.clipboardData.items;
@@ -1856,27 +2057,11 @@ document.addEventListener("dragleave", e => {
     }
 });
 
-/*
-document.getElementById("addChannelBtn").onclick = async () => {
-    if (channels.length >= 10) { alert("Maximum 10 channels allowed"); return; }
-    const name = prompt("Channel name?");
-    if (!name) return;
-
-    const res = await fetch("/channels", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name })
-    });
-
-    if (!res.ok) { const err = await res.json(); alert(err.error); return; }
-    await loadChannels();
-};
-*/
 
 function addChannelHandler() {
     return async () => {
-        if (channels.length >= 10) { alert("Maximum 10 channels allowed"); return; }
-        const name = prompt("Channel name?");
+        if (channels.length >= 10) { say("Up to 10 channels fit here. Delete one to add another."); return; }
+        const name = (await askText({ title: "New channel", placeholder: "Channel name", ok: "Create", maxLength: 64 }))?.trim();
         if (!name) return;
 
         const res = await fetch("/channels", {
@@ -1885,7 +2070,7 @@ function addChannelHandler() {
             body: JSON.stringify({ name })
         });
 
-        if (!res.ok) { const err = await res.json(); alert(err.error); return; }
+        if (!res.ok) { say(await serverSays(res)); return; }
         await loadChannels();
     };
 }
@@ -2002,8 +2187,8 @@ async function toggleChannelPin(name) {
 }
 
 async function renameChannelPrompt(name) {
-    const newName = prompt("Rename channel to:", name);
-    if (!newName || newName.trim() === name) return;
+    const newName = (await askText({ title: "Rename channel", value: name, ok: "Rename", maxLength: 64 }))?.trim();
+    if (!newName || newName === name) return;
 
     const res = await fetch("/channels/" + name, {
         method: "PATCH",
@@ -2011,31 +2196,36 @@ async function renameChannelPrompt(name) {
         body: JSON.stringify({ name: newName.trim() })
     });
 
-    if (!res.ok) { const err = await res.json(); alert(err.error); }
+    if (!res.ok) { say(await serverSays(res)); }
 }
 
 async function deleteChannel(name) {
-    const confirmed = confirm(`Delete "${name}"? All items will be permanently removed.`);
+    const confirmed = await askConfirm({
+        title: `Delete "${name}"?`,
+        message: "Every item in it is removed for good.",
+        ok: "Delete", danger: true
+    });
     if (!confirmed) return;
 
     const res = await fetch("/channels/" + name, { method: "DELETE" });
-    if (!res.ok) { const err = await res.json(); alert(err.error); }
+    if (!res.ok) { say(await serverSays(res)); }
 }
 
 async function clearChannel(name) {
     // Ask the server how many unpinned items there are so the confirm is honest.
     const info = await fetch(`/items/${name}?page=1`).then(r => r.json()).catch(() => null);
     const count = info ? info.total : 0;
-    if (!count) { alert(`"${name}" has no unpinned items to clear.`); return; }
+    if (!count) { say(`"${name}" has no unpinned items to clear.`); return; }
 
-    const confirmed = confirm(
-        `Clear ${count} item${count === 1 ? "" : "s"} from "${name}"? ` +
-        `Pinned items are kept. This cannot be undone.`
-    );
+    const confirmed = await askConfirm({
+        title: `Clear ${count} item${count === 1 ? "" : "s"} from "${name}"?`,
+        message: "Pinned items are kept. This cannot be undone.",
+        ok: "Clear", danger: true
+    });
     if (!confirmed) return;
 
     const res = await fetch(`/channels/${name}/clear`, { method: "POST" });
-    if (!res.ok) { const err = await res.json(); alert(err.error); }
+    if (!res.ok) { say(await serverSays(res)); }
 }
 
 /* DRAG OVER */
@@ -2058,8 +2248,12 @@ document.addEventListener("drop", async e => {
 // KEYBOARD SHORTCUTS
 // ========================
 document.addEventListener("keydown", e => {
+    // A dialog has the keyboard while it is open.
+    if (dialogOpen()) return;
+
     const active = document.activeElement;
     const isTyping = active && (active.id === "msg" || active.id === "search");
+    const inTextField = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
 
     // Ctrl/Cmd + Enter — send message (only when msg is focused)
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -2080,8 +2274,8 @@ document.addEventListener("keydown", e => {
         return;
     }
 
-    // / — focus search
-    if (e.key === "/" && !e.ctrlKey && !e.metaKey) {
+    // / — focus search (not while typing: "/" is a character too)
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !inTextField) {
         e.preventDefault();
         const search = document.getElementById("search");
         search.focus();
@@ -2184,7 +2378,7 @@ async function startBroadcast() {
     const statusRes = await fetch('/broadcast/status');
     const status = await statusRes.json();
     if (status.live) {
-        alert(`${status.uploader} is already broadcasting. Only one broadcast at a time.`);
+        say(`${status.uploader} is already broadcasting. Only one broadcast at a time.`);
         return;
     }
 
@@ -2216,8 +2410,8 @@ async function startBroadcast() {
     });
 
     if (!startRes.ok) {
-        const err = await startRes.json();
-        alert(err.error || 'Could not start broadcast');
+        const err = await startRes.json().catch(() => null);
+        say((err && err.error) || 'Could not start broadcast');
         stream.getTracks().forEach(t => t.stop());
         return;
     }
@@ -2664,6 +2858,7 @@ socket.on('broadcast-reaction-received', ({ from }) => {
     }
     await loadChannels();
     load();
+    showJoinGuide(info);
 
     // Check if a broadcast is already live when page loads
     const broadcastRes = await fetch('/broadcast/status');

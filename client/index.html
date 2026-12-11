@@ -73,14 +73,15 @@
     </div>
 
     <div class="composer">
-      <input id="msg" type="text" placeholder="Type message or paste link" onkeydown="handleEnter(event)" />
+      <textarea id="msg" rows="1" placeholder="Type message or paste link"
+        onkeydown="handleEnter(event)"></textarea>
       <button onclick="sendText()">Send</button>
       <input type="file" id="fileInput" hidden multiple>
       <button onclick="fileInput.click()">Upload</button>
       <button id="startBroadcastBtn" onclick="startBroadcast()" class="broadcast-start-btn"
         title="Start broadcasting your screen">📡 Broadcast</button>
-
     </div>
+    <div class="composer-hint">Enter sends · Shift + Enter starts a new line</div>
     <div class="drop" id="drop">Drag files anywhere to upload</div>
     <div id="uploadStatus"
       style="display:none;background:#111827;color:#fff;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;">
@@ -93,6 +94,27 @@
     <div id="loadMoreWrapper" style="display:none; text-align:center; margin:16px 0;">
       <button id="loadMoreBtn" onclick="loadMore()" class="load-more-btn">Load more</button>
     </div>
+
+    <footer class="join-guide" id="joinGuide">
+      <div class="join-title">Join from another device</div>
+      <div class="join-lead">Others share here with a browser — nothing to install.</div>
+      <div class="join-body">
+        <div class="join-steps">
+          <div class="join-step"><span class="join-num">1</span>Connect it to the same network as this computer: the
+            same Wi‑Fi or the same router.</div>
+          <div class="join-step"><span class="join-num">2</span>Open the address below in its browser, or scan the code
+            with a phone's camera.</div>
+          <div class="join-address">
+            <a id="joinUrl" class="join-url" target="_blank" rel="noopener"></a>
+            <button id="joinCopy" class="join-copy" type="button">Copy address</button>
+          </div>
+          <div class="join-step"><span class="join-num">3</span>Pick a name and a channel, then share.
+            <span id="joinPassphrase" class="join-passphrase" hidden>The passphrase is asked for first.</span></div>
+        </div>
+        <img id="joinQr" class="join-qr" alt="QR code with the address">
+      </div>
+      <div class="join-note">The address reaches this network only — not the internet.</div>
+    </footer>
   </div>
 
   <div id="dragOverlay"
@@ -122,7 +144,7 @@
   <script src="/assets/highlight.min.js"></script>
   <script src="/assets/qrcode.min.js"></script>
   <script src="/assets/dompurify.min.js"></script>
-  <script src="/js/app.js?v=1.12.2"></script>
+  <script src="/js/app.js?v=1.14.0"></script>
 
   <script>
     if ('serviceWorker' in navigator) {

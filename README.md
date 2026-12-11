@@ -93,7 +93,7 @@ One person runs the server — everyone else on the same WiFi opens the URL in t
 ```
 
 **Sharing is instant:**
-- Type or paste text → hit Send (a paste too long for a note — over 100 KB — is shared as a text file instead)
+- Type or paste text → hit Enter (Shift + Enter starts a new line; the box grows with the text) (a paste too long for a note — over 100 KB — is shared as a text file instead)
 - Paste anywhere on the page → auto-sends text or uploads images directly
 - Drag a file anywhere onto the page → uploads
 - Click any text item → copies to clipboard
@@ -199,7 +199,7 @@ The difference between *a tool you use* and *a tool you own.*
 
 **Short-lived by design** — content auto-deletes after 24 hours by default. Configure retention per your needs, or disable cleanup entirely.
 
-**QR join** — built-in QR code so phones can join instantly without typing the URL.
+**QR join** — built-in QR code so phones can join instantly without typing the URL. The bottom of the page spells out the steps for another device: same network, open the address or scan the code.
 
 **Dark mode** — follows system preference automatically. Override with the toggle in the header.
 
@@ -238,8 +238,10 @@ For HTTPS setup and advanced network configuration, see the [Deployment Guide](d
 ```
 | Key | Action |
 |---|---|
-| `/` | Focus search |
-| `Escape` | Close previews, menus, or blur input |
+| `Enter` | Send message |
+| `Shift + Enter` | New line in the message box |
+| `/` | Focus search (outside text fields) |
+| `Escape` | Close previews, menus, dialogs, or blur input |
 | `Ctrl/Cmd + Enter` | Send message |
 | `Ctrl/Cmd + K` | Jump to message input |
 | `Tab` | Cycle channels |

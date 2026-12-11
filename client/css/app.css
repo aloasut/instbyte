@@ -11,8 +11,19 @@
     --color-secondary-hover: #4b5563;
     --color-secondary-light: #f9fafb;
     --color-on-secondary: #ffffff;
-}
 
+    /* Drawn with these, so that the dark themes below only change the
+       values: the box where a message is typed, dialogs, the joining guide. */
+    --panel-bg: #ffffff;
+    --panel-fg: #111827;
+    --panel-muted: #6b7280;
+    --panel-border: #e5e7eb;
+    --field-bg: #ffffff;
+    --field-border: #d1d5db;
+    --field-focus: #111827;
+    --accent-bg: #111827;
+    --accent-fg: #ffffff;
+}
 
 /* ============================================================
    BASE
@@ -323,8 +334,258 @@ input[type=text]:focus {
     margin-top: 12px;
     display: flex;
     gap: 8px;
+    /* The buttons stay on the last line as the box grows. */
+    align-items: flex-end;
 }
 
+/* The box itself: one line to begin with, then as tall as its text. */
+.composer textarea {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--field-border);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 14px;
+    /* One line as tall as the Send button beside it. */
+    line-height: 19px;
+    color: var(--panel-fg);
+    background: var(--field-bg);
+    resize: none;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.composer textarea:focus {
+    outline: none;
+    border-color: var(--field-focus);
+    box-shadow: 0 0 0 3px var(--panel-border);
+}
+
+.composer textarea::placeholder {
+    color: var(--panel-muted);
+}
+
+.composer-hint {
+    margin: 6px 2px 0;
+    font-size: 12px;
+    color: var(--panel-muted);
+}
+
+/* ============================================================
+   DIALOGS — asking in the page
+   ============================================================ */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 10000;
+}
+
+.modal {
+    width: min(420px, 100%);
+    background: var(--panel-bg);
+    color: var(--panel-fg);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 18px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+
+.modal-title {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.modal-message {
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--panel-muted);
+}
+
+.modal-input {
+    display: block;
+    width: 100%;
+    margin-top: 12px;
+    padding: 9px 10px;
+    border: 1px solid var(--field-border);
+    border-radius: 6px;
+    background: var(--field-bg);
+    color: var(--panel-fg);
+    font-family: inherit;
+    font-size: 14px;
+    box-sizing: border-box;
+}
+
+.modal-input:focus {
+    outline: none;
+    border-color: var(--field-focus);
+    box-shadow: 0 0 0 3px var(--panel-border);
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.modal-btn {
+    min-width: 72px;
+    padding: 8px 14px;
+    font-size: 13px;
+    background: var(--field-bg);
+    color: var(--panel-fg);
+    border: 1px solid var(--panel-border);
+}
+
+.modal-btn:hover {
+    background: var(--panel-border);
+}
+
+.modal-btn.modal-ok,
+.modal-btn.modal-ok:hover {
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+    border-color: transparent;
+}
+
+.modal-btn.modal-danger,
+.modal-btn.modal-danger:hover {
+    background: #b91c1c;
+    color: #ffffff;
+}
+
+.modal-btn.modal-danger:hover {
+    background: #991b1b;
+}
+
+/* ============================================================
+   JOINING FROM ANOTHER DEVICE
+   ============================================================ */
+.join-guide {
+    margin: 28px 0 40px;
+    padding: 18px 20px;
+    background: var(--panel-bg);
+    color: var(--panel-fg);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+}
+
+.join-title {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.join-lead {
+    margin-top: 4px;
+    font-size: 13px;
+    color: var(--panel-muted);
+}
+
+.join-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    margin-top: 14px;
+}
+
+.join-steps {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.join-step {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.join-num {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+    border-radius: 50%;
+    background: var(--field-bg);
+    border: 1px solid var(--panel-border);
+    color: var(--panel-muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+}
+
+.join-address {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0 10px 30px;
+}
+
+.join-url {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--panel-fg);
+    word-break: break-all;
+}
+
+.join-url:hover {
+    text-decoration: underline;
+}
+
+.join-copy {
+    padding: 6px 10px;
+    font-size: 12px;
+    background: var(--field-bg);
+    color: var(--panel-fg);
+    border: 1px solid var(--panel-border);
+}
+
+.join-copy:hover {
+    background: var(--panel-border);
+}
+
+.join-passphrase {
+    display: block;
+    color: var(--panel-muted);
+}
+
+.join-qr {
+    flex: none;
+    width: 124px;
+    height: 124px;
+    padding: 6px;
+    background: #ffffff;
+    border-radius: 6px;
+}
+
+.join-passphrase[hidden],
+.join-qr[hidden] {
+    display: none;
+}
+
+.join-note {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--panel-muted);
+}
+
+@media (max-width: 640px) {
+    .join-body {
+        flex-direction: column;
+        align-items: center;
+    }
+}
 .drop {
     border: 2px dashed #ccc;
     padding: 18px;
@@ -1530,7 +1791,8 @@ pre.has-lang-badge {
         gap: 6px;
     }
 
-    .composer input {
+    .composer input,
+    .composer textarea {
         width: 100%;
         flex: none;
         box-sizing: border-box;
@@ -1706,6 +1968,15 @@ pre.has-lang-badge {
 
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
+        --panel-bg: #1a1d27;
+        --panel-fg: #f3f4f6;
+        --panel-muted: #9ca3af;
+        --panel-border: #2d3148;
+        --field-bg: #252836;
+        --field-border: #2d3148;
+        --field-focus: #4b5563;
+        --accent-bg: #f3f4f6;
+        --accent-fg: #111827;
         body {
             background: #0f1117;
         }
@@ -2149,6 +2420,15 @@ pre.has-lang-badge {
 }
 
 :root[data-theme="dark"] {
+        --panel-bg: #1a1d27;
+        --panel-fg: #f3f4f6;
+        --panel-muted: #9ca3af;
+        --panel-border: #2d3148;
+        --field-bg: #252836;
+        --field-border: #2d3148;
+        --field-focus: #4b5563;
+        --accent-bg: #f3f4f6;
+        --accent-fg: #111827;
     body {
         background: #0f1117;
     }
