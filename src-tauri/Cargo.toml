@@ -1,0 +1,43 @@
+[package]
+name = "instbyte-desktop"
+version = "1.14.0"
+description = "Instbyte — LAN file and text sharing, as a macOS app"
+authors = ["Instbyte contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "instbyte_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+socket2 = "0.5"
+percent-encoding = "2"
+url = "2"
+
+# Only the test hook uses these — quitting like ⌘Q, the Dock icon's Apple event —
+# and a release build has no test hook.
+objc2-app-kit = { version = "0.3", features = ["NSApplication"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+block2 = "0.6"
+
+[profile.release]
+# The shell is a launcher around a Node sidecar; size matters more than the
+# last percent of speed.
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

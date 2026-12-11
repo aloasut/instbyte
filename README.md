@@ -53,6 +53,31 @@ Data and config live in the directory you run the command from. To keep a perman
 
 That's it. Open the displayed URL in any browser on the same network.
 
+### macOS App
+
+Prefer a double-clickable app over a terminal? On Apple Silicon you can build one:
+
+```bash
+npm ci
+npm run desktop:build
+```
+
+Open the app, pick a folder, share — the main window is the same web UI, and data folder, port, password and branding are in **Instbyte → Settings…**. Other devices connect over the LAN as usual. It lives in the menu bar: closing the window leaves the server running, **⌘Q** stops it. See the [Desktop App Guide](docs/desktop-app.md).
+
+### What's on disk
+
+```
+instbyte-data/
+├── db.sqlite               index of every shared item
+├── .runtime.json           address of the running server (used by the CLI)
+└── uploads/
+    └── 2026/12/
+        ├── 1765432101234-a1b2c3-report.pdf        uploaded file
+        └── instbyte-20261211-101500-42-notes.md   text item, with a metadata header
+```
+
+Uploads are filed by year and month. Every text item is also written to disk as a Markdown file — a header (id, channel, uploader, title, pinned, timestamps) followed by the content — and each edit, move, pin or delete in the UI is mirrored there. SQLite stays the source of truth for reading; at startup the folder is brought in line with it. Files in `uploads/` that Instbyte did not write are never touched.
+
 ---
 
 ## How It Works
@@ -68,7 +93,7 @@ One person runs the server — everyone else on the same WiFi opens the URL in t
 ```
 
 **Sharing is instant:**
-- Type or paste text → hit Send
+- Type or paste text → hit Send (a paste too long for a note — over 100 KB — is shared as a text file instead)
 - Paste anywhere on the page → auto-sends text or uploads images directly
 - Drag a file anywhere onto the page → uploads
 - Click any text item → copies to clipboard
@@ -164,11 +189,11 @@ The difference between *a tool you use* and *a tool you own.*
 
 **Real-time sync** — every action is instantly reflected across all connected devices via WebSockets.
 
-**Channels** — organise shared content into named channels. Create, rename, pin, clear, and delete channels on the fly. Clearing removes all items at once while keeping pinned ones; pinned channels are also protected from accidental deletion.
+**Channels** — organise shared content into named channels, in any language (`设计稿`, `Проект`). Create, rename, pin, clear, and delete channels on the fly. Clearing removes all items at once while keeping pinned ones; pinned channels are also protected from accidental deletion.
 
-**Rich content** — markdown rendering, syntax highlighting for code, inline image preview, video and audio playback, PDF preview, and text file viewing — all without downloading.
+**Rich content** — markdown rendering (raw HTML in a note is sanitised), syntax highlighting for code, inline image preview, video and audio playback, PDF preview, and text file viewing — all without downloading.
 
-**Search** — full-text search across all channels.
+**Search** — full-text search across all channels. It shows the newest 100 matches and says so when there were more, so a short query in a long-lived channel never freezes the page.
 
 **Smart port handling** — if port 3000 is busy, Instbyte finds the next available port automatically.
 

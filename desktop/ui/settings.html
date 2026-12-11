@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instbyte 设置</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="settings.js" defer></script>
+</head>
+<body class="settings">
+
+  <!-- 首次启动：先选好数据目录，再开始提供服务 -->
+  <section class="welcome" id="welcome" hidden>
+    <img class="welcome-logo" src="logo.png" width="104" height="104" alt="">
+    <h1>欢迎使用 Instbyte</h1>
+    <p class="lead">选一个文件夹存放共享的内容，Instbyte 就会开始在局域网里提供服务。其他设备用浏览器打开地址即可使用。</p>
+
+    <div class="field">
+      <label for="welcome-dir">数据目录</label>
+      <div class="row">
+        <input id="welcome-dir" type="text" readonly placeholder="选择一个文件夹">
+        <button id="welcome-pick" type="button">选择…</button>
+      </div>
+      <p class="hint">共享的文件、文本和数据库都保存在这里，之后可以随时更改。</p>
+    </div>
+
+    <div class="field">
+      <label for="welcome-port">端口</label>
+      <input id="welcome-port" type="number" min="1" max="65535" step="1" style="width:110px">
+      <p class="hint">端口被占用时，会自动改用下一个可用端口。</p>
+    </div>
+
+    <label class="check"><input id="welcome-login" type="checkbox"> 登录 Mac 时自动启动</label>
+
+    <p class="hint">首次运行时，macOS 可能询问是否「接受传入网络连接」，请点「允许」。</p>
+    <p class="error" id="welcome-error" hidden></p>
+
+    <button class="primary wide" id="welcome-start" type="button">开始共享</button>
+  </section>
+
+  <!-- 设置主界面 -->
+  <div class="app" id="app" hidden>
+    <header class="topbar">
+      <div class="status">
+        <span class="dot" id="status-dot" data-state="starting"></span>
+        <span id="status-text">正在读取状态…</span>
+      </div>
+      <div class="address">
+        <input id="address" type="text" readonly aria-label="局域网访问地址" placeholder="服务未运行">
+        <button id="copy" type="button">复制</button>
+        <button id="browser" type="button">在浏览器中打开</button>
+      </div>
+      <div class="actions">
+        <button id="restart" type="button">重启服务</button>
+        <button id="toggle" type="button">停止服务</button>
+      </div>
+    </header>
+    <p class="notice" id="config-error" hidden></p>
+
+    <div class="body">
+      <nav class="tabs" id="tabs">
+        <button type="button" data-tab="general">常规</button>
+        <button type="button" data-tab="sharing">共享</button>
+        <button type="button" data-tab="branding">外观</button>
+        <button type="button" data-tab="advanced">高级</button>
+        <button type="button" data-tab="about">关于</button>
+      </nav>
+
+      <main class="panels">
+        <!-- 常规 -->
+        <section class="panel" data-panel="general">
+          <div class="card">
+            <h2>服务</h2>
+            <div class="field">
+              <label for="port">端口</label>
+              <input id="port" type="number" min="1" max="65535" step="1" style="width:110px">
+              <p class="hint">被占用时自动改用下一个可用端口。修改后需要重启服务。</p>
+            </div>
+            <div class="field">
+              <label>启动与退出</label>
+              <label class="check"><input id="open-on-login" type="checkbox"> 登录 Mac 时自动启动（在后台运行）</label>
+              <label class="check"><input id="keep-running" type="checkbox"> 关闭主窗口后继续在后台运行</label>
+              <label class="check"><input id="open-browser" type="checkbox"> 启动后在浏览器中打开</label>
+              <label class="check"><input id="reveal-downloads" type="checkbox"> 下载完成后在 Finder 中显示</label>
+            </div>
+            <button class="primary" id="save-general" type="button">保存</button>
+          </div>
+
+          <div class="card">
+            <h2>数据目录</h2>
+            <p class="code" id="data-dir">—</p>
+            <p class="hint">uploads/<年>/<月>/ 里是共享的文件和文本，按月份分目录存放。</p>
+            <div class="row" style="margin-top:10px">
+              <button id="dir-change" type="button">更改…</button>
+              <button id="reveal-data" type="button">在 Finder 中显示</button>
+              <button id="reveal-uploads" type="button">打开 uploads 文件夹</button>
+            </div>
+            <div id="dir-form" hidden style="margin-top:14px; padding-top:14px; border-top:1px solid var(--line)">
+              <div class="field">
+                <label for="dir-new">新的数据目录</label>
+                <div class="row">
+                  <input id="dir-new" type="text" readonly placeholder="选择一个文件夹">
+                  <button id="dir-pick" type="button">选择…</button>
+                </div>
+              </div>
+              <label class="check"><input id="dir-migrate-yes" type="radio" name="dir-migrate" value="yes" checked> 把现有数据复制到新目录（原目录保留，作为备份）</label>
+              <label class="check"><input id="dir-migrate-no" type="radio" name="dir-migrate" value="no"> 使用空目录，重新开始</label>
+              <p class="hint">切换目录会重启服务。</p>
+              <div class="row" style="margin-top:10px">
+                <button class="primary" id="dir-apply" type="button">切换目录</button>
+                <button id="dir-cancel" type="button">取消</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>配置与日志</h2>
+            <div class="row">
+              <button id="reveal-config" type="button">在 Finder 中显示配置文件</button>
+              <button id="reveal-logs" type="button">在 Finder 中显示日志</button>
+            </div>
+            <details id="log-box" style="margin-top:12px">
+              <summary>查看服务日志</summary>
+              <pre class="log" id="log">正在读取…</pre>
+            </details>
+          </div>
+        </section>
+
+        <!-- 共享 -->
+        <section class="panel" data-panel="sharing" hidden>
+          <div class="card">
+            <h2>访问</h2>
+            <div class="field">
+              <label for="passphrase">访问密码</label>
+              <input id="passphrase" type="password" autocomplete="off" placeholder="留空表示不需要密码">
+              <p class="hint">设置后，所有设备打开页面时都需要输入密码。</p>
+            </div>
+          </div>
+          <div class="card">
+            <h2>内容</h2>
+            <div class="field">
+              <label for="retention">自动清理</label>
+              <select id="retention"></select>
+              <p class="hint">超过这个时间的内容会被自动删除。置顶的内容不会清理。</p>
+            </div>
+            <div class="field">
+              <label for="max-size">单个文件大小上限</label>
+              <select id="max-size"></select>
+            </div>
+          </div>
+          <footer class="row">
+            <button class="primary" id="save-sharing" type="button">保存并重启服务</button>
+          </footer>
+        </section>
+
+        <!-- 外观 -->
+        <section class="panel" data-panel="branding" hidden>
+          <div class="card">
+            <h2>品牌</h2>
+            <div class="field">
+              <label for="app-name">应用名称</label>
+              <input id="app-name" type="text" maxlength="40" placeholder="Instbyte">
+              <p class="hint">显示在页面标题和顶栏。</p>
+            </div>
+            <div class="field">
+              <label for="primary-color">主色</label>
+              <div class="row">
+                <input id="primary-color" type="color" style="width:44px; height:28px; padding:2px">
+                <input id="primary-color-text" type="text" maxlength="7" style="width:100px" spellcheck="false">
+              </div>
+            </div>
+            <div class="field">
+              <label>Logo</label>
+              <img class="logo-preview" id="logo-preview" alt="当前 Logo">
+              <div class="row">
+                <button id="logo-pick" type="button">选择图片…</button>
+                <button id="logo-reset" type="button">恢复默认</button>
+              </div>
+              <p class="hint">图片会复制到数据目录的 branding 文件夹里。</p>
+            </div>
+          </div>
+          <footer class="row">
+            <button class="primary" id="save-branding" type="button">保存并重启服务</button>
+          </footer>
+        </section>
+
+        <!-- 高级 -->
+        <section class="panel" data-panel="advanced" hidden>
+          <div class="card">
+            <h2>屏幕直播（WebRTC ICE 服务器）</h2>
+            <div class="field">
+              <textarea id="ice" spellcheck="false" aria-label="ICE 服务器"></textarea>
+              <p class="hint">JSON 数组。默认使用 Google 的公共 STUN；跨网段直播需要添加 TURN 服务器。设为空数组 [] 表示只在纯局域网内使用。</p>
+              <div class="row" style="margin-top:6px">
+                <button id="ice-default" type="button">恢复默认</button>
+                <button id="ice-lan" type="button">纯局域网（空数组）</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <h2>配置文件</h2>
+            <p class="code" id="config-path">—</p>
+            <p class="hint">instbyte.config.json 保存在数据目录里，也可以直接用文本编辑器修改。</p>
+            <details id="raw-box" style="margin-top:10px">
+              <summary>编辑原始 JSON</summary>
+              <textarea id="raw" spellcheck="false" aria-label="原始配置 JSON" style="margin-top:8px"></textarea>
+            </details>
+          </div>
+          <footer class="row">
+            <button class="primary" id="save-advanced" type="button">保存并重启服务</button>
+          </footer>
+        </section>
+
+        <!-- 关于 -->
+        <section class="panel" data-panel="about" hidden>
+          <div class="card">
+            <div class="row" style="margin-bottom:12px">
+              <img src="logo.png" width="64" height="64" alt="">
+              <div>
+                <h2 style="margin:0">Instbyte</h2>
+                <p class="hint">局域网内的文件、链接与文本共享工具</p>
+              </div>
+            </div>
+            <dl class="about">
+              <dt>应用版本</dt><dd id="about-app">—</dd>
+              <dt>内置 Node</dt><dd id="about-node">—</dd>
+              <dt>许可证</dt><dd>MIT</dd>
+            </dl>
+            <div class="row" style="margin-top:14px">
+              <button id="link-project" type="button">项目主页</button>
+              <button id="link-node" type="button">Node.js</button>
+            </div>
+          </div>
+          <div class="card">
+            <h2>数据目录里有什么</h2>
+            <dl class="about">
+              <dt>db.sqlite</dt><dd>所有共享内容的索引</dd>
+              <dt>uploads/</dt><dd>共享的文件和文本，按 年/月 分目录</dd>
+              <dt>instbyte.config.json</dt><dd>共享设置（密码、清理时间、品牌）</dd>
+              <dt>branding/</dt><dd>自定义 Logo</dd>
+            </dl>
+          </div>
+          <div class="card">
+            <h2>其他设备怎么连接</h2>
+            <p class="hint">让同一局域网里的设备打开顶部显示的地址即可。主窗口里点二维码图标可以直接扫码加入。</p>
+            <p class="hint" style="margin-top:6px">如果其他设备连不上，请检查「系统设置 → 网络 → 防火墙」是否允许了 Instbyte 接受传入连接。</p>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

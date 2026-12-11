@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instbyte</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="splash.js" defer></script>
+</head>
+<body class="splash">
+  <main class="splash-card" id="card" data-state="starting">
+    <img class="splash-logo" src="logo.png" width="88" height="88" alt="">
+    <h1>Instbyte</h1>
+    <p class="splash-message" id="message">正在启动服务…</p>
+    <div class="spinner" role="status" aria-label="处理中"></div>
+    <div class="splash-actions" id="actions">
+      <button class="primary" id="retry" type="button">重试</button>
+      <button id="start" type="button">启动服务</button>
+      <button id="settings" type="button">打开设置</button>
+    </div>
+  </main>
+</body>
+</html>

@@ -7,3 +7,9 @@ server/db.sqlite
 instbyte-data/
 instbyte.config.json
 dev-output.log
+# Desktop app build output — rebuilt by `npm run desktop:prepare`
+desktop-runtime/
+src-tauri/binaries/
+src-tauri/gen/schemas/
+# Built from desktop/test/quittool.m by the lifecycle round
+desktop/test/.quittool

@@ -1,0 +1,7 @@
+{
+  "$schema": "gen/schemas/desktop-schema.json",
+  "identifier": "local-ui",
+  "description": "Instbyte 自带的本地页面（启动页与设置窗口）。主窗口里加载的本地服务页面不获得任何 IPC 能力。",
+  "windows": ["main", "settings"],
+  "permissions": ["core:default"]
+}
