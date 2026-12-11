@@ -650,8 +650,34 @@ app.post("/pin/:id", (req, res) => {
 });
 
 /* GET ITEMS */
+// Without `day`: a page of the newest unpinned items — 10 at a time — with
+// the pinned ones in front of the first page. With `day` (YYYY-MM-DD): all
+// that one day holds, on this machine's clock, newest first.
 app.get("/items/:channel", (req, res) => {
   const channel = req.params.channel;
+
+  if (typeof req.query.day === "string") {
+    const bounds = dayBounds(req.query.day);
+    if (!bounds) return res.status(400).json({ error: "day must be a real date, written YYYY-MM-DD" });
+
+    db.all(
+      `SELECT * FROM items WHERE channel=? AND created_at >= ? AND created_at < ?
+       ORDER BY pinned DESC, created_at DESC LIMIT ?`,
+      [channel, bounds.start, bounds.end, DAY_LIMIT + 1],
+      (err, rows) => {
+        if (err) return res.status(500).json({ error: "DB error" });
+        // A day with more than a page can show still opens; the rest is said.
+        const truncated = rows.length > DAY_LIMIT;
+        if (truncated) {
+          res.set("X-Day-Truncated", "1");
+          rows.length = DAY_LIMIT;
+        }
+        res.json({ items: rows, hasMore: false, page: 1, total: rows.length, day: req.query.day, truncated });
+      }
+    );
+    return;
+  }
+
   // Page 1 whenever the number is missing or nonsense, and never so large
   // that the offset stops being an integer.
   const page = Math.min(Math.max(Math.floor(parseInt(req.query.page, 10) || 1), 1), 1000000);
@@ -694,6 +720,40 @@ app.get("/items/:channel", (req, res) => {
   );
 });
 
+
+/* TIMELINE */
+// The first and the last instant of a day written YYYY-MM-DD on this machine's
+// clock — or null for a date that does not exist, such as 2026-02-30.
+function dayBounds(day) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return null;
+  const [year, month, date] = match.slice(1).map(Number);
+  const start = new Date(year, month - 1, date);
+  if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== date) return null;
+  return { start: start.getTime(), end: new Date(year, month - 1, date + 1).getTime() };
+}
+
+// How much of one day the list opens at most.
+const DAY_LIMIT = 1000;
+
+// One bucket per day that has items, newest first, with a count. It is what
+// the timeline beside the list is drawn from; pinned items count too.
+app.get("/timeline/:channel", (req, res) => {
+  const channel = req.params.channel;
+  db.all(
+    `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS day,
+            COUNT(*) AS count
+     FROM items
+     WHERE channel=? AND typeof(created_at) = 'integer' AND created_at > 0
+     GROUP BY day
+     ORDER BY day DESC`,
+    [channel],
+    (err, rows) => {
+      if (err) return res.status(500).json({ error: "DB error" });
+      res.json({ days: rows, total: rows.reduce((sum, row) => sum + row.count, 0) });
+    }
+  );
+});
 
 /* SEARCH */
 
