@@ -101,6 +101,32 @@ describe('GET /search/:q (global)', () => {
         const res = await request(getApp()).get('/search/anything')
         expect(res.body).toEqual([])
     })
+
+    // A short query in a long-lived channel used to return every match, each
+    // with its full text: four thousand items, 28 MB, half a minute of drawing.
+    it('answers with the newest hundred matches, and says that it cut the list', async () => {
+        for (let i = 0; i < 130; i++) {
+            await insertItem({ content: `common word, note ${i}`, channel: 'general', created_at: 1000 + i })
+        }
+
+        const res = await request(getApp()).get('/search/common')
+
+        expect(res.body).toHaveLength(100)
+        expect(res.headers['x-search-truncated']).toBe('1')
+        expect(res.body[0].content).toBe('common word, note 129')
+        expect(res.body[99].content).toBe('common word, note 30')
+    })
+
+    it('does not say it cut the list when everything fits', async () => {
+        for (let i = 0; i < 100; i++) {
+            await insertItem({ content: `common word, note ${i}`, channel: 'general', created_at: 1000 + i })
+        }
+
+        const res = await request(getApp()).get('/search/common')
+
+        expect(res.body).toHaveLength(100)
+        expect(res.headers['x-search-truncated']).toBeUndefined()
+    })
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -167,5 +193,18 @@ describe('GET /search/:channel/:q (channel-scoped)', () => {
     it('returns empty array for a channel with no items', async () => {
         const res = await request(getApp()).get('/search/assets/anything')
         expect(res.body).toEqual([])
+    })
+
+    it('is cut to the newest hundred within a channel too', async () => {
+        for (let i = 0; i < 130; i++) {
+            await insertItem({ content: `common word, note ${i}`, channel: 'general', created_at: 1000 + i })
+        }
+        await insertItem({ content: 'common word elsewhere', channel: 'projects' })
+
+        const res = await request(getApp()).get('/search/general/common')
+
+        expect(res.body).toHaveLength(100)
+        expect(res.headers['x-search-truncated']).toBe('1')
+        expect(res.body.every(item => item.channel === 'general')).toBe(true)
     })
 })

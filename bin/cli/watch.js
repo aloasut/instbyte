@@ -50,7 +50,7 @@ function run() {
     process.exit(0);
   }
 
-  const { url } = resolveServer(flags);
+  const { url, passphrase } = resolveServer(flags);
   const channel    = flags.channel || "general";
   const outputMode = !!flags.output;
 
@@ -64,7 +64,9 @@ function run() {
   const socket = io(url, {
     reconnection: true,
     reconnectionDelay: 2000,
-    reconnectionDelayMax: 10000
+    reconnectionDelayMax: 10000,
+    // The live feed has the same door as the HTTP routes.
+    extraHeaders: passphrase ? { "X-Passphrase": passphrase } : {}
   });
 
   let connected       = false;

@@ -50,11 +50,24 @@ db.serialize(() => {
       return;
     }
 
+    if (err) {
+      console.error("Could not read the channel table:", err.message);
+      return;
+    }
+
     if (row.count === 0) {
+      // One statement, so the order is the one written here. Separate
+      // statements run side by side in the thread pool and land in
+      // whatever order they finish — the first channel is the one a new
+      // visitor is shown.
       const defaults = ["general", "projects", "assets", "temp"];
-      defaults.forEach(name => {
-        db.run("INSERT INTO channels (name) VALUES (?)", [name]);
-      });
+      db.run(
+        `INSERT INTO channels (name) VALUES ${defaults.map(() => "(?)").join(", ")}`,
+        defaults,
+        err => {
+          if (err) console.error("Could not create the default channels:", err.message);
+        }
+      );
     }
   });
 

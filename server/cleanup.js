@@ -11,18 +11,20 @@ function purgeExpired() {
     if (config.storage.retention === null) return resolve();
     const cutoff = Date.now() - config.storage.retention;
 
+    // Only what finds the files, and they go in batches: a night's worth of
+    // expired items must not hold the server up while it is done.
     db.all(
-      `SELECT * FROM items WHERE created_at < ? AND pinned = 0`,
+      `SELECT id, file_path, filename FROM items WHERE created_at < ? AND pinned = 0`,
       [cutoff],
       (err, rows) => {
         if (err || !rows) return resolve();
-        rows.forEach((item) => {
-          storage.deleteStoredFile(item);
-
-          db.run(`DELETE FROM items WHERE id=?`, [item.id]);
-          seenBy.delete(item.id); // drop stale in-memory seen tracking
+        storage.deleteStoredFiles(rows).then(() => {
+          rows.forEach((item) => {
+            db.run(`DELETE FROM items WHERE id=?`, [item.id]);
+            seenBy.delete(item.id); // drop stale in-memory seen tracking
+          });
+          resolve();
         });
-        resolve();
       }
     );
   });

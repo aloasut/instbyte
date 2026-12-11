@@ -31,6 +31,14 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 
+// Every connection the server accepted, websockets included, for the day it
+// shuts down (see there).
+const liveSockets = new Set();
+server.on("connection", socket => {
+  liveSockets.add(socket);
+  socket.once("close", () => liveSockets.delete(socket));
+});
+
 app.use(helmet({
   contentSecurityPolicy: false  // disable CSP for now — it would block CDN scripts
 }));
@@ -252,9 +260,55 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 
+// A name as it is stored and shown: trimmed, without control characters,
+// and no longer than `max` UTF-16 units. Anything that is not a string — a
+// number, an object, a missing field — is empty, so handlers can lean on it
+// without checking types first.
+function cleanName(value, max) {
+  if (typeof value !== "string") return "";
+  return cut(value.replace(/[\u0000-\u001f\u007f]/g, " ").trim(), max);
+}
+
+// Cut without leaving half a character behind: an emoji or a rare CJK
+// character takes two UTF-16 units and must not be split.
+function cut(text, max) {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(head) ? head.slice(0, -1) : head;
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, ch =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+}
+
+// One cookie out of a Cookie header, without a parser of its own.
+function cookieValue(header, name) {
+  for (const part of String(header || "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      return ""; // not percent-encoded: not a cookie this app issued
+    }
+  }
+  return "";
+}
+
+// Channel names are 1–32 letters, digits, spaces, hyphens or underscores, in
+// any script — 设计 and Проект are names too. Everything else (quotes,
+// markup, path separators, control characters, emoji) is refused.
+const CHANNEL_NAME_RE = /^[\p{L}\p{N} _-]+$/u;
+
+// `q` as a LIKE pattern. % and _ are wildcards to SQLite: a search for
+// "50%" or "a_b" has to match that text, not everything.
+function likePattern(q) {
+  return "%" + String(q).replace(/[\\%_]/g, "\\$&") + "%";
+}
+
 function requireAuth(req, res, next) {
   if (!config.auth.passphrase) return next();
-
   if (req.path === "/login" || req.path === "/info" || req.path === "/health") return next();
 
   // Terminal / API clients — accept passphrase via header
@@ -264,8 +318,6 @@ function requireAuth(req, res, next) {
   // Browser clients — check session cookie
   const cookie = req.cookies[COOKIE_NAME];
   if (isValidSession(cookie)) return next();
-
-  if (req.path.startsWith("/socket.io")) return next();
 
   // Return JSON 401 for any non-browser request
   const ct = req.headers["content-type"] || "";
@@ -288,6 +340,7 @@ app.get("/login", (req, res) => {
   if (sessions.has(req.cookies[COOKIE_NAME])) return res.redirect("/");
 
   const loginPalette = buildPalette(config.branding.primaryColor);
+  const appName = escapeHtml(config.branding.appName || "Instbyte");
   const loginBrandingStyle = `
     button { background: ${loginPalette.primary}; color: ${loginPalette.onPrimary}; }
     button:hover { background: ${loginPalette.primaryHover}; }
@@ -296,7 +349,7 @@ app.get("/login", (req, res) => {
   res.send(`<!DOCTYPE html>
 <html>
 <head>
-  <title>${config.branding.appName || "Instbyte"} — Login</title>
+  <title>${appName} — Login</title>
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -353,7 +406,7 @@ app.get("/login", (req, res) => {
 </head>
 <body>
   <div class="box">
-    <div class="logo">${config.branding.appName || "Instbyte"}</div>
+    <div class="logo">${appName}</div>
     <div class="sub">Enter passphrase to continue</div>
     <input type="password" id="pass" placeholder="Passphrase" autofocus
       onkeydown="if(event.key==='Enter') submit()">
@@ -449,7 +502,11 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
     return res.status(400).json({ error: "File content does not match its extension" });
   }
 
-  const { channel, uploader } = req.body;
+  // Metadata arrives as form fields, so it can be anything at all. Keep
+  // short plain text; an upload that names no channel lands in "general",
+  // the same as the terminal path.
+  const channel = cleanName(req.body.channel, 64) || "general";
+  const uploader = cleanName(req.body.uploader, 64);
 
   const item = {
     type: "file",
@@ -478,13 +535,31 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
   );
 });
 
-// Multer error handler — catches file size limit and other upload errors
+// Where a request ends when something throws: a body that is not the JSON
+// it claims to be, an upload over the limit, a value a handler did not
+// expect. The client gets a status and one sentence — the stack, with the
+// paths of this machine in it, stays in the log.
 app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+
   if (err && err.code === "LIMIT_FILE_SIZE") {
     if (req.file) discardUpload(req.file);
     return res.status(413).json({ error: "File exceeds limit" });
   }
-  next(err);
+
+  // multer only says "code"; body-parser sets a status of its own. A body
+  // that will not parse as the multipart it claims to be is the client's
+  // doing as well — unless the file system is what gave up.
+  const multipart = String((req.headers && req.headers["content-type"]) || "").startsWith("multipart/");
+  const status = err instanceof multer.MulterError ? (err.code === "LIMIT_FILE_SIZE" ? 413 : 400)
+    : multipart && !err.syscall ? 400
+      : Number.isInteger(err && err.status) ? err.status
+        : 500;
+  if (status >= 500) console.error("Request failed:", err);
+  const message = status === 413 ? "Payload exceeds limit"
+    : status < 500 && typeof err.message === "string" ? err.message
+      : "Internal error";
+  res.status(status).json({ error: message });
 });
 
 /* TEXT/LINK — accepts application/json and text/plain */
@@ -501,13 +576,16 @@ function handleTextPost(req, res) {
     ({ content, channel, uploader } = req.body || {});
   }
 
-  if (!content || !content.trim()) {
+  if (typeof content !== "string" || !content.trim()) {
     return res.status(400).json({ error: "Content is required" });
   }
 
-  if (!channel) {
+  if (typeof channel !== "string" || !channel.trim()) {
     return res.status(400).json({ error: "Channel is required" });
   }
+
+  channel = cleanName(channel, 64);
+  uploader = cleanName(uploader, 64);
 
   const item = {
     type: "text",
@@ -574,7 +652,9 @@ app.post("/pin/:id", (req, res) => {
 /* GET ITEMS */
 app.get("/items/:channel", (req, res) => {
   const channel = req.params.channel;
-  const page = parseInt(req.query.page) || 1;
+  // Page 1 whenever the number is missing or nonsense, and never so large
+  // that the offset stops being an integer.
+  const page = Math.min(Math.max(Math.floor(parseInt(req.query.page, 10) || 1), 1), 1000000);
   const limit = 10;
   const offset = (page - 1) * limit;
 
@@ -616,15 +696,30 @@ app.get("/items/:channel", (req, res) => {
 
 
 /* SEARCH */
+
+// A search answers with its newest matches only, never with everything a short
+// query happens to touch: a common word in a long-lived channel matched four
+// thousand items here — 28 MB to send, and half a minute before the page came
+// back. One row more than the limit is asked for, so that the header is set
+// only when something really was left out.
+const SEARCH_LIMIT = 100;
+
+function cutToLimit(res, rows) {
+  if (rows.length <= SEARCH_LIMIT) return rows;
+  res.set("X-Search-Truncated", "1");
+  return rows.slice(0, SEARCH_LIMIT);
+}
+
 app.get("/search/:channel/:q", (req, res) => {
   const { channel, q } = req.params;
 
   db.all(
     `SELECT * FROM items 
-     WHERE channel=? AND (content LIKE ? OR filename LIKE ?)
-     ORDER BY pinned DESC, created_at DESC`,
-    [channel, `%${q}%`, `%${q}%`],
-    (err, rows) => res.json(rows)
+     WHERE channel=? AND (content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\')
+     ORDER BY pinned DESC, created_at DESC
+     LIMIT ?`,
+    [channel, likePattern(q), likePattern(q), SEARCH_LIMIT + 1],
+    (err, rows) => err ? res.status(500).json({ error: "DB error" }) : res.json(cutToLimit(res, rows))
   );
 });
 
@@ -634,17 +729,20 @@ app.get("/search/:q", (req, res) => {
 
   db.all(
     `SELECT * FROM items 
-     WHERE content LIKE ? OR filename LIKE ?
-     ORDER BY channel ASC, pinned DESC, created_at DESC`,
-    [`%${q}%`, `%${q}%`],
+     WHERE content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\'
+     ORDER BY channel ASC, pinned DESC, created_at DESC
+     LIMIT ?`,
+    [likePattern(q), likePattern(q), SEARCH_LIMIT + 1],
     (err, rows) => {
-      res.json(rows);
+      if (err) return res.status(500).json({ error: "DB error" });
+      res.json(cutToLimit(res, rows));
     }
   );
 });
 
 app.get("/channels", (req, res) => {
   db.all("SELECT * FROM channels ORDER BY pinned DESC, id ASC", (err, rows) => {
+    if (err) return res.status(500).json({ error: "DB error" });
     res.json(rows);
   });
 });
@@ -653,17 +751,18 @@ app.get("/channels", (req, res) => {
 app.post("/channels", channelLimiter, (req, res) => {
 
   const { name } = req.body;
-  if (!name) return res.status(400).json({ error: "Name required" });
+  if (typeof name !== "string" || !name.trim()) return res.status(400).json({ error: "Name required" });
 
   const trimmed = name.trim();
   if (trimmed.length < 1 || trimmed.length > 32) {
     return res.status(400).json({ error: "Channel name must be 1–32 characters" });
   }
-  if (!/^[a-zA-Z0-9 _\-]+$/.test(trimmed)) {
+  if (!CHANNEL_NAME_RE.test(trimmed)) {
     return res.status(400).json({ error: "Only letters, numbers, spaces, hyphens, and underscores allowed" });
   }
 
   db.get("SELECT COUNT(*) as count FROM channels", (err, row) => {
+    if (err || !row) return res.status(500).json({ error: "DB error" });
 
     if (row.count >= 10) {
       return res.status(400).json({ error: "Max 10 channels allowed" });
@@ -674,7 +773,9 @@ app.post("/channels", channelLimiter, (req, res) => {
       if (err) {
         return res.status(400).json({ error: "Channel exists" });
       }
-      io.emit("channel-added", { id: this.lastID, trimmed });
+      // Every connected page adds the channel from this message: it reads
+      // `name`, so a channel created elsewhere used to show up as "undefined".
+      io.emit("channel-added", { id: this.lastID, name: trimmed, trimmed });
       res.json({ id: this.lastID, name: trimmed });
 
     });
@@ -696,17 +797,20 @@ app.delete("/channels/:name", (req, res) => {
     }
 
     db.get("SELECT COUNT(*) as count FROM channels", (err, row) => {
+      if (err || !row) return res.status(500).json({ error: "DB error" });
       if (row.count <= 1) {
         return res.status(400).json({ error: "At least one channel required" });
       }
 
-      db.all("SELECT * FROM items WHERE channel=?", [name], (err, rows) => {
-        rows.forEach(item => storage.deleteStoredFile(item));
-
-        db.run("DELETE FROM items WHERE channel=?", [name], () => {
-          db.run("DELETE FROM channels WHERE name=?", [name], () => {
-            io.emit("channel-deleted", { name });
-            res.sendStatus(200);
+      // The same batched removal as a clear: many items, one folder.
+      db.all("SELECT id, file_path, filename FROM items WHERE channel=?", [name], (err, rows) => {
+        if (err || !rows) return res.status(500).json({ error: "DB error" });
+        storage.deleteStoredFiles(rows).then(() => {
+          db.run("DELETE FROM items WHERE channel=?", [name], () => {
+            db.run("DELETE FROM channels WHERE name=?", [name], () => {
+              io.emit("channel-deleted", { name });
+              res.sendStatus(200);
+            });
           });
         });
       });
@@ -720,17 +824,19 @@ app.post("/channels/:name/clear", channelLimiter, (req, res) => {
 
   // Grab the non-pinned rows first so we can clean up their files, mirroring
   // the file-cleanup pattern used by single-item and whole-channel delete.
-  db.all("SELECT * FROM items WHERE channel=? AND pinned=0", [name], (err, rows) => {
+  // Only what finds the files is read — not the text of four thousand notes —
+  // and they go in batches, so the server keeps answering while it is done.
+  db.all("SELECT id, file_path, filename FROM items WHERE channel=? AND pinned=0", [name], (err, rows) => {
     if (err) return res.status(500).json({ error: "DB error" });
 
-    rows.forEach(item => storage.deleteStoredFile(item));
+    storage.deleteStoredFiles(rows).then(() => {
+      db.run("DELETE FROM items WHERE channel=? AND pinned=0", [name], function (err) {
+        if (err) return res.status(500).json({ error: "Clear failed" });
 
-    db.run("DELETE FROM items WHERE channel=? AND pinned=0", [name], function (err) {
-      if (err) return res.status(500).json({ error: "Clear failed" });
-
-      rows.forEach(item => seenBy.delete(item.id));
-      io.emit("channel-cleared", { name, count: rows.length });
-      res.json({ cleared: rows.length });
+        rows.forEach(item => seenBy.delete(item.id));
+        io.emit("channel-cleared", { name, count: rows.length });
+        res.json({ cleared: rows.length });
+      });
     });
   });
 });
@@ -740,13 +846,21 @@ app.patch("/item/:id/move", (req, res) => {
   const { id } = req.params;
   const { channel } = req.body;
 
-  if (!channel) return res.status(400).json({ error: "Channel required" });
+  if (typeof channel !== "string" || !channel.trim()) {
+    return res.status(400).json({ error: "Channel required" });
+  }
 
-  db.run("UPDATE items SET channel=? WHERE id=?", [channel, id], function (err) {
+  // A channel nobody can select would make the item disappear.
+  db.get("SELECT name FROM channels WHERE name=?", [channel], (err, row) => {
     if (err) return res.status(500).json({ error: "Move failed" });
-    storage.syncTextMirrorRow(db, id).then(() => {
-      io.emit("item-moved", { id: parseInt(id), channel });
-      res.json({ id, channel });
+    if (!row) return res.status(404).json({ error: "Channel not found" });
+
+    db.run("UPDATE items SET channel=? WHERE id=?", [channel, id], function (err) {
+      if (err) return res.status(500).json({ error: "Move failed" });
+      storage.syncTextMirrorRow(db, id).then(() => {
+        io.emit("item-moved", { id: parseInt(id), channel });
+        res.json({ id, channel });
+      });
     });
   });
 });
@@ -756,17 +870,19 @@ app.patch("/item/:id/title", (req, res) => {
   const { id } = req.params;
   const { title } = req.body;
 
-  if (title === undefined) return res.status(400).json({ error: "Title required" });
+  if (typeof title !== "string") return res.status(400).json({ error: "Title required" });
+  // The title input stops at 100; anything longer is cut, not refused.
+  const trimmed = cut(title.trim(), 100);
 
   db.run(
     "UPDATE items SET title=? WHERE id=?",
-    [title.trim(), id],
+    [trimmed, id],
     function (err) {
       if (err) return res.status(500).json({ error: "Update failed" });
       if (this.changes === 0) return res.status(404).json({ error: "Item not found" });
       storage.syncTextMirrorRow(db, id).then(() => {
-        io.emit("item-updated", { id: parseInt(id), title: title.trim() });
-        res.json({ id, title: title.trim() });
+        io.emit("item-updated", { id: parseInt(id), title: trimmed });
+        res.json({ id, title: trimmed });
       });
     }
   );
@@ -777,7 +893,7 @@ app.patch("/item/:id/content", (req, res) => {
   const { id } = req.params;
   const { content } = req.body;
 
-  if (content === undefined) return res.status(400).json({ error: "Content required" });
+  if (typeof content !== "string") return res.status(400).json({ error: "Content required" });
   if (content.trim() === "") return res.status(400).json({ error: "Content cannot be empty" });
 
   const editedAt = Date.now();
@@ -799,13 +915,13 @@ app.patch("/item/:id/content", (req, res) => {
 app.patch("/channels/:name", (req, res) => {
   const oldName = req.params.name;
   const { name: newName } = req.body;
-  if (!newName) return res.status(400).json({ error: "Name required" });
+  if (typeof newName !== "string" || !newName.trim()) return res.status(400).json({ error: "Name required" });
 
   const trimmed = newName.trim();
   if (trimmed.length < 1 || trimmed.length > 32) {
     return res.status(400).json({ error: "Channel name must be 1–32 characters" });
   }
-  if (!/^[a-zA-Z0-9 _\-]+$/.test(trimmed)) {
+  if (!CHANNEL_NAME_RE.test(trimmed)) {
     return res.status(400).json({ error: "Only letters, numbers, spaces, hyphens, and underscores allowed" });
   }
 
@@ -837,6 +953,9 @@ app.post("/channels/:name/pin", (req, res) => {
     function (err) {
       if (err) return res.status(500).json({ error: "Pin failed" });
       db.get("SELECT pinned FROM channels WHERE name=?", [req.params.name], (err, row) => {
+        if (err || !row) {
+          return res.status(err ? 500 : 404).json({ error: err ? "Pin failed" : "Channel not found" });
+        }
         io.emit("channel-pin-update", { name: req.params.name, pinned: row.pinned });
         res.json({ pinned: row.pinned });
       });
@@ -931,10 +1050,12 @@ app.post("/broadcast/start", broadcastLimiter, (req, res) => {
     });
   }
 
-  const { uploader, channel, socketId } = req.body;
-  if (!uploader || !channel) {
+  let { uploader, channel, socketId } = req.body;
+  if (typeof uploader !== "string" || !uploader.trim() || typeof channel !== "string" || !channel.trim()) {
     return res.status(400).json({ error: "uploader and channel required" });
   }
+  uploader = cleanName(uploader, 64);
+  channel = cleanName(channel, 64);
 
   // Owner token is generated server-side and returned only to the starter.
   // Ending a broadcast requires presenting it, so a non-owner cannot end it.
@@ -1041,66 +1162,113 @@ let currentBroadcast = null;
 
 let connectedUsers = 0;
 
+// Register a handler that cannot take the process down. The payload is an
+// object before anything destructures it, and an exception it throws is
+// logged instead of escaping: inside a socket callback an exception is an
+// uncaught exception, and Node exits.
+function listen(socket, event, handler) {
+  socket.on(event, data => {
+    try {
+      handler(data !== null && typeof data === "object" ? data : {});
+    } catch (e) {
+      console.warn(`Socket handler "${event}" failed:`, e.message);
+    }
+  });
+}
+
+// The socket of another client, looked up by the id the server handed out.
+function peer(id) {
+  return typeof id === "string" ? io.sockets.sockets.get(id) : undefined;
+}
+
+// A WebRTC description or candidate is passed on only as the small JSON
+// object the browsers produce — never as a primitive or a megabyte.
+function relayable(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  try {
+    return JSON.stringify(value).length <= 64 * 1024;
+  } catch {
+    return false;
+  }
+}
+// The websocket carries every item as it is shared, so it gets the same door
+// as the HTTP routes. engine.io answers the handshake itself — requireAuth
+// never sees it — which is why the check has to live here.
+io.use((socket, next) => {
+  if (!config.auth.passphrase) return next();
+
+  if (safeEqual(socket.handshake.headers["x-passphrase"], config.auth.passphrase)) return next();
+
+  if (isValidSession(cookieValue(socket.handshake.headers.cookie, COOKIE_NAME))) return next();
+
+  next(new Error("Unauthorized"));
+});
+
 io.on("connection", (socket) => {
   connectedUsers++;
   io.emit("user-count", connectedUsers);
 
   let username = "Unknown";
 
-  socket.on("join", (name) => {
-    username = name || "Unknown";
+  listen(socket, "join", name => {
+    username = cleanName(name, 64) || "Unknown";
     console.log(username + " connected | total:", connectedUsers);
   });
 
-  socket.on("seen", ({ id, name }) => {
-    if (!id || !name) return;
+  listen(socket, "seen", ({ id, name }) => {
+    // What the web client sends: the item's numeric id and the viewer's name.
+    if (!Number.isInteger(id) || id <= 0) return;
+    const viewer = cleanName(name, 64);
+    if (!viewer) return;
     if (!seenBy.has(id)) seenBy.set(id, new Set());
-    seenBy.get(id).add(name); // name instead of socket.id
+    seenBy.get(id).add(viewer); // name instead of socket.id
     const count = seenBy.get(id).size;
     console.log(`seen: item ${id} | count: ${count}`);
     io.emit("seen-update", { id, count });
   });
 
   // WebRTC — viewer joins, notify broadcaster to initiate peer connection
-  socket.on("broadcast-join", () => {
+  listen(socket, "broadcast-join", () => {
     if (!currentBroadcast) return;
     // tell broadcaster a new viewer has joined, pass viewer's socket id
-    const broadcasterSocket = io.sockets.sockets.get(currentBroadcast.socketId);
+    const broadcasterSocket = peer(currentBroadcast.socketId);
     if (broadcasterSocket) {
       broadcasterSocket.emit("webrtc-viewer-joined", { viewerId: socket.id });
     }
   });
 
   // WebRTC — broadcaster sends offer to a specific viewer
-  socket.on("webrtc-offer", ({ offer, viewerId }) => {
-    const viewerSocket = io.sockets.sockets.get(viewerId);
+  listen(socket, "webrtc-offer", ({ offer, viewerId }) => {
+    if (!relayable(offer)) return;
+    const viewerSocket = peer(viewerId);
     if (viewerSocket) {
       viewerSocket.emit("webrtc-offer", { offer, broadcasterId: socket.id });
     }
   });
 
   // WebRTC — viewer sends answer back to broadcaster
-  socket.on("webrtc-answer", ({ answer, broadcasterId }) => {
-    const broadcasterSocket = io.sockets.sockets.get(broadcasterId);
+  listen(socket, "webrtc-answer", ({ answer, broadcasterId }) => {
+    if (!relayable(answer)) return;
+    const broadcasterSocket = peer(broadcasterId);
     if (broadcasterSocket) {
       broadcasterSocket.emit("webrtc-answer", { answer, viewerId: socket.id });
     }
   });
 
   // WebRTC — ICE candidate exchange, both directions
-  socket.on("webrtc-ice", ({ candidate, targetId }) => {
-    const targetSocket = io.sockets.sockets.get(targetId);
+  listen(socket, "webrtc-ice", ({ candidate, targetId }) => {
+    if (!relayable(candidate)) return;
+    const targetSocket = peer(targetId);
     if (targetSocket) {
       targetSocket.emit("webrtc-ice", { candidate, fromId: socket.id });
     }
   });
 
   // Broadcast — raise hand, relay to broadcaster
-  socket.on("broadcast-reaction", ({ from }) => {
-    if (!currentBroadcast) return;
-    io.emit("broadcast-reaction-received", { from });
+  listen(socket, "broadcast-reaction", ({ from }) => {
+    if (!currentBroadcast || typeof from !== "string") return;
+    io.emit("broadcast-reaction-received", { from: cleanName(from, 64) });
   });
-
   socket.on("disconnect", () => {
     connectedUsers--;
     console.log(username + " disconnected | total:", connectedUsers);
@@ -1126,6 +1294,9 @@ function getLocalIP() {
 
 function listenOnFreePort(server, preferredPort) {
   return new Promise((resolve, reject) => {
+    if (!Number.isInteger(preferredPort) || preferredPort < 1 || preferredPort > 65535) {
+      return reject(new Error("No free port left to try"));
+    }
     server.listen(preferredPort, () => resolve(server.address().port));
     server.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
@@ -1186,17 +1357,25 @@ if (process.env.INSTBYTE_BOOT === '1') {
   });
 }
 
-module.exports = { app, server, sessions, sweepSessions };
+module.exports = { app, server, sessions, sweepSessions, shutdown };
 
 
 // ========================
 // GRACEFUL SHUTDOWN
 // ========================
+let shuttingDown = false;
+
 function shutdown(signal) {
+  // A second Ctrl-C, or the desktop shell's deadline on top of its own signal.
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`\n${signal} received — shutting down gracefully...`);
 
-  // stop accepting new connections
-  server.close(() => {
+  // Every open page holds a connection to the live feed, and server.close()
+  // waits for each one: with a tab open anywhere — the desktop app's own
+  // window always is — it was the timeout below that ended the process, not
+  // a clean stop. Closing the feed ends them; it closes the HTTP server too.
+  io.close(() => {
     console.log("HTTP server closed");
 
     // close database connection
@@ -1208,11 +1387,38 @@ function shutdown(signal) {
     });
   });
 
+  // The two closes above end every connection that is still in order. One
+  // that is not — a peer that went away without closing its end, a proxy in
+  // between that keeps its own — never leaves by itself, and while it stays
+  // the HTTP server is not closed. A second later it is cut off.
+  setTimeout(() => {
+    if (!liveSockets.size) return;
+    console.log(`Closing ${liveSockets.size} connection(s) that did not go`);
+    for (const socket of liveSockets) socket.destroy();
+  }, 1000).unref();
+
   // force exit after 10 seconds if something hangs
   setTimeout(() => {
     console.error("Forced shutdown after timeout");
     process.exit(1);
   }, 10000);
+}
+
+// Nothing above should let an error escape, but this process is the whole
+// app when it runs behind the desktop shell or `npx instbyte`. Log it and
+// carry on — and only give up if it keeps happening, which is a state a
+// restart can mend and this cannot.
+if (process.env.INSTBYTE_BOOT === "1") {
+  let escaped = 0;
+  setInterval(() => { escaped = 0; }, 60000).unref();
+  for (const event of ["uncaughtException", "unhandledRejection"]) {
+    process.on(event, (err) => {
+      console.error(`[${event}]`, err);
+      if (++escaped < 5) return;
+      console.error("Five errors in one minute — exiting so the app can start a fresh server.");
+      process.exit(1);
+    });
+  }
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));

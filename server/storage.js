@@ -323,11 +323,13 @@ function pruneEmptyMonthDirs(startDir) {
       (MONTH_DIR_RE.test(name) && YEAR_DIR_RE.test(path.basename(parent)) && path.dirname(parent) === root);
     if (!isBucket) return;
 
+    // Removing it is the emptiness test: the call fails on a folder that
+    // still holds something. Reading the folder to find that out cost a pass
+    // over every name in it, after each of thousands of deletions.
     try {
-      if (fs.readdirSync(dir).length) return;
       fs.rmdirSync(dir);
     } catch (e) {
-      return; // already gone, or not ours to remove
+      return; // not empty, already gone, or not ours to remove
     }
     dir = parent;
   }
@@ -350,6 +352,38 @@ function deleteStoredFile(item) {
 
   pruneEmptyMonthDirs(path.dirname(abs));
   return true;
+}
+
+// Remove the stored files of many items — a channel being cleared or deleted,
+// a retention pass — and let the server breathe in between. The folders are
+// looked at once at the end, not after every file.
+// Resolves to the number of files removed.
+function deleteStoredFiles(items, batchSize = 100) {
+  const queue = Array.isArray(items) ? items.slice() : [];
+  const folders = new Set();
+  let removed = 0;
+
+  return new Promise(resolve => {
+    const step = () => {
+      for (const item of queue.splice(0, batchSize)) {
+        const abs = resolveStoredPath(item && (item.file_path || item.filename));
+        if (!abs) continue;
+        try {
+          fs.unlinkSync(abs);
+          folders.add(path.dirname(abs));
+          removed++;
+        } catch (e) {
+          if (e.code !== "ENOENT") {
+            console.warn("Could not delete stored file " + abs + ":", e.message);
+          }
+        }
+      }
+      if (queue.length) return setImmediate(step);
+      for (const folder of folders) pruneEmptyMonthDirs(folder);
+      resolve(removed);
+    };
+    step();
+  });
 }
 
 // Every regular file under dir, depth-first. Symlinks are skipped rather than
@@ -393,6 +427,7 @@ module.exports = {
   syncTextMirror,
   resyncTextMirrors,
   syncTextMirrorRow,
+  deleteStoredFiles,
   deleteStoredFile,
   pruneEmptyMonthDirs,
   walkFiles,

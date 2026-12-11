@@ -29,16 +29,24 @@ const defaults = {
 };
 
 function parseFileSize(val) {
-    if (typeof val === "number") return val;
+    // A plain number is a byte count. Anything that is not a usable
+    // positive size — negative, zero, NaN, Infinity — would reach multer
+    // as a limit it cannot apply, so it means the default instead.
+    if (typeof val === "number") {
+        return Number.isFinite(val) && val > 0 ? Math.floor(val) : defaults.storage.maxFileSize;
+    }
     const units = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
     const match = String(val).match(/^(\d+(\.\d+)?)\s*(KB|MB|GB)$/i);
     if (!match) return defaults.storage.maxFileSize;
-    return parseFloat(match[1]) * units[match[3].toUpperCase()];
+    return Math.floor(parseFloat(match[1]) * units[match[3].toUpperCase()]);
 }
 
 function parseRetention(val) {
     if (String(val).toLowerCase() === "never") return null;
-    if (typeof val === "number") return val;
+    // A negative window would expire items the moment they arrive.
+    if (typeof val === "number") {
+        return Number.isFinite(val) && val >= 0 ? val : defaults.storage.retention;
+    }
     const units = { h: 3600000, d: 86400000 };
     const match = String(val).match(/^(\d+)(h|d)$/i);
     if (!match) return defaults.storage.retention;
@@ -84,6 +92,15 @@ function loadConfig() {
         branding: { ...defaults.branding, ...(userConfig.branding || {}) },
         broadcast: { ...defaults.broadcast, ...(userConfig.broadcast || {}) }
     };
+
+    // Text settings are text, whatever the file says. A number where a
+    // passphrase belongs would be compared as one and let nobody in; an
+    // object where a path belongs would be handed to the file system.
+    const text = value => (typeof value === "string" ? value : value == null ? "" : String(value));
+    config.auth.passphrase = text(config.auth.passphrase);
+    for (const key of ["appName", "logoPath", "faviconPath", "primaryColor"]) {
+        config.branding[key] = text(config.branding[key]);
+    }
 
     // Parse human-readable values like "500MB" or "48h"
     config.storage.maxFileSize = parseFileSize(config.storage.maxFileSize);

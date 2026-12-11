@@ -362,3 +362,76 @@ describe('deleteStoredFile', () => {
     expect(fs.existsSync(dir)).toBe(true)
   })
 })
+// ─────────────────────────────────────────────────────────────────────────────
+// deleteStoredFiles
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('deleteStoredFiles', () => {
+  const write = rel => {
+    const abs = path.join(storage.UPLOADS_DIR, rel)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    fs.writeFileSync(abs, 'bye')
+    return { file_path: rel }
+  }
+
+  it('removes every file of a batch, over several batches, and the folders they emptied', async () => {
+    const items = []
+    for (let i = 0; i < 250; i++) items.push(write(`2030/05/1765432101234-a1b2c3-file-${i}.txt`))
+
+    // More than one batch: 25 batches of ten.
+    await expect(storage.deleteStoredFiles(items, 10)).resolves.toBe(250)
+
+    expect(fs.existsSync(path.join(storage.UPLOADS_DIR, '2030'))).toBe(false)
+  })
+
+  it('keeps a folder that still has something in it', async () => {
+    const dir = path.join(storage.UPLOADS_DIR, '2030', '06')
+    const gone = write('2030/06/gone.txt')
+    fs.writeFileSync(path.join(dir, 'keep.txt'), 'staying')
+
+    await expect(storage.deleteStoredFiles([gone])).resolves.toBe(1)
+
+    expect(fs.existsSync(dir)).toBe(true)
+    expect(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8')).toBe('staying')
+  })
+
+  it('counts what it removed, skips what is not there, and never steps outside', async () => {
+    const removed = await storage.deleteStoredFiles([
+      { file_path: '2030/07/missing.txt' },
+      { content: 'text only' },
+      null,
+      { file_path: '../outside.txt' },
+    ])
+
+    expect(removed).toBe(0)
+    expect(fs.readFileSync(outside, 'utf8')).toBe('do not touch')
+  })
+
+  it('lets other work in between batches', async () => {
+    // A timer that is due gets to run before the next batch does: this is
+    // what keeps the server answering while a large channel is cleared.
+    const items = []
+    for (let i = 0; i < 400; i++) items.push(write(`2030/08/file-${i}.txt`))
+    let ticks = 0
+    const timer = setInterval(() => { ticks++ }, 1)
+
+    await storage.deleteStoredFiles(items, 5)
+
+    clearInterval(timer)
+    expect(ticks).toBeGreaterThan(0)
+  })
+
+  it('is quick with thousands of files in one folder', async () => {
+    // Clearing a channel used to read the whole folder after every single
+    // deletion: with this many files that was seconds of a frozen server.
+    const items = []
+    for (let i = 0; i < 3000; i++) items.push(write(`2030/09/file-${i}.txt`))
+    const started = Date.now()
+
+    await storage.deleteStoredFiles(items)
+
+    const took = Date.now() - started
+    expect(fs.existsSync(path.join(storage.UPLOADS_DIR, '2030', '09'))).toBe(false)
+    expect(took).toBeLessThan(5000)
+  })
+})
