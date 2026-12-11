@@ -10,12 +10,7 @@
 //!
 //! In a release build every function here is a no-op.
 
-use tauri::{AppHandle, Context, RunEvent, WebviewWindow, WindowEvent, Wry};
-
-/// Address of the test controller, e.g. `http://127.0.0.1:47001`.
-pub const CONTROLLER_ENV: &str = "INSTBYTE_DESKTOP_TEST_CONTROLLER";
-
-const BOOTSTRAP: &str = include_str!("../../desktop/test/bootstrap.js");
+use tauri::{AppHandle, Context, RunEvent, WebviewWindow, Wry};
 
 #[cfg(not(debug_assertions))]
 pub fn enabled() -> bool {
@@ -47,6 +42,7 @@ pub use active::*;
 mod active {
     use super::*;
     use block2::RcBlock;
+    use tauri::WindowEvent;
     use objc2::{msg_send, runtime::AnyObject, sel};
     use objc2_app_kit::NSApp;
     use objc2_foundation::MainThreadMarker;
@@ -62,6 +58,12 @@ mod active {
         thread,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+
+    /// Address of the test controller, e.g. `http://127.0.0.1:47001`.
+    const CONTROLLER_ENV: &str = "INSTBYTE_DESKTOP_TEST_CONTROLLER";
+
+    /// What every page shown under the hook runs first.
+    const BOOTSTRAP: &str = include_str!("../../desktop/test/bootstrap.js");
 
     fn controller() -> Option<String> {
         env::var(CONTROLLER_ENV).ok().filter(|value| value.starts_with("http://"))

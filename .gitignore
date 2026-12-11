@@ -13,3 +13,5 @@ src-tauri/binaries/
 src-tauri/gen/schemas/
 # Built from desktop/test/quittool.m by the lifecycle round
 desktop/test/.quittool
+# Where `npm run desktop:build` output is copied for handing over
+dist/
