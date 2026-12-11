@@ -170,7 +170,14 @@ export async function run() {
       const servers = sidecars();
       equal(servers.length, 1, "one server process");
       equal(servers[0]?.ppid, child.pid, "started by the app, running the bundled runtime", servers[0]?.command.slice(0, 110));
-      check(/服务已就绪/.test(serverLog(home)), "the shell saw it ready", serverLog(home).split("\n").slice(-2).join(" | "));
+      // The shell watches the server's /health itself; its word comes a moment
+      // after the first answer, so it is waited for.
+      let ready = "";
+      for (let waited = 0; waited < 20_000 && !/服务已就绪/.test(ready); waited += 250) {
+        await sleep(250);
+        ready = serverLog(home);
+      }
+      check(/服务已就绪/.test(ready), `the shell saw it ready — its log ends: ${ready.split("\n").slice(-2).join(" | ").slice(0, 160)}`);
       check(existsSync(path.join(dataDir, "db.sqlite")), "the database is in the chosen folder");
 
       const page = await httpJson(`http://127.0.0.1:${PORT}/`);
