@@ -118,4 +118,30 @@ describe('cleanup — seenBy purge on expiry', () => {
     // pinned items survive retention, so their seen tracking stays too
     expect(seenBy.has(id)).toBe(true)
   })
+
+  it('deletes the stored file of an expired item and keeps the file of a pinned one', async () => {
+    const uploads = process.env.INSTBYTE_UPLOADS
+    const expired = '2020/01/instbyte-20200101-000000-7-expired.md'
+    const pinned = '2020/01/instbyte-20200101-000000-8-pinned.md'
+    for (const rel of [expired, pinned]) {
+      fs.mkdirSync(path.dirname(path.join(uploads, rel)), { recursive: true })
+      fs.writeFileSync(path.join(uploads, rel), 'mirror')
+    }
+
+    await dbRun(
+      `INSERT INTO items (type, content, channel, pinned, created_at, file_path)
+       VALUES ('text', 'expired', 'general', 0, ?, ?)`,
+      [1000, expired]
+    )
+    await dbRun(
+      `INSERT INTO items (type, content, channel, pinned, created_at, file_path)
+       VALUES ('text', 'pinned', 'general', 1, ?, ?)`,
+      [1000, pinned]
+    )
+
+    await purgeExpired()
+
+    expect(fs.existsSync(path.join(uploads, expired))).toBe(false)
+    expect(fs.existsSync(path.join(uploads, pinned))).toBe(true)
+  })
 })

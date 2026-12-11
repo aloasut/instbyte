@@ -356,7 +356,7 @@ function addCodeBadge(codeEl, explicit) {
 
 let openPreviewId = null;
 
-async function togglePreview(id, filename) {
+async function togglePreview(id, url) {
     const panel = document.getElementById("preview-" + id);
     const btn = document.getElementById("prevbtn-" + id);
     if (!panel || !btn) return;
@@ -387,11 +387,11 @@ async function togglePreview(id, filename) {
     if (panel.dataset.loaded) return;
     panel.dataset.loaded = "true";
 
-    const type = getPreviewType(filename);
-    const url = `/uploads/${filename}`;
+    // `url` already carries the extension, so it answers "what kind of file"
+    const type = getPreviewType(url);
 
     if (type === "image") {
-        panel.innerHTML = `<img src="${url}" alt="${filename}">`;
+        panel.innerHTML = `<img src="${url}" alt="${url}">`;
 
     } else if (type === "video") {
         panel.innerHTML = `
@@ -428,7 +428,7 @@ async function togglePreview(id, filename) {
             }
 
             const text = await res.text();
-            const ext = filename.split(".").pop().toLowerCase();
+            const ext = url.split(".").pop().toLowerCase();
 
             // markdown files — render as HTML, not syntax-highlighted raw text
             if (ext === "md") {
@@ -456,7 +456,7 @@ async function togglePreview(id, filename) {
                 ? lines.slice(0, MAX_TEXT_LINES).join("\n")
                 : text;
 
-            const lang = getLanguage(filename);
+            const lang = getLanguage(url);
             const code = document.createElement("code");
             code.className = `language-${lang}`;
             code.textContent = preview;
@@ -511,6 +511,14 @@ function handleRowClick(el, type, value) {
 }
 
 document.getElementById("items").addEventListener("click", e => {
+    // Preview buttons carry their target in data attributes — a file name is
+    // not safe to splice into an inline onclick string.
+    const previewBtn = e.target.closest("[data-preview-id]");
+    if (previewBtn) {
+        togglePreview(Number(previewBtn.dataset.previewId), previewBtn.dataset.previewUrl);
+        return;
+    }
+
     const left = e.target.closest(".left");
     if (!left) return;
     const type = left.dataset.type;
@@ -695,6 +703,15 @@ async function loadMore() {
 // ========================
 // ITEM RENDERING
 // ========================
+// URL of an item's stored file. Files live at uploads/YYYY/MM/<name>; rows
+// from before monthly folders only carry a flat filename. Each path segment
+// is encoded on its own so names with spaces, "#" or non-ASCII characters
+// still resolve.
+function fileUrl(item) {
+    const stored = item.file_path || item.filename || "";
+    return "/uploads/" + stored.split("/").map(encodeURIComponent).join("/");
+}
+
 function buildItemContent(i) {
     if (i.type === "file") {
         const isImg = i.filename.match(/\.(jpg|png|jpeg|gif)$/i);
@@ -706,11 +723,13 @@ function buildItemContent(i) {
                 ? `<span style="font-size:11px;color:#9ca3af;margin-left:6px;">${sizeLabel}</span>`
                 : "";
 
+        const url = fileUrl(i);
+
         if (isImg) {
-            return `<img src="/uploads/${i.filename}" style="max-width:200px;border-radius:6px"><br>
-                <a href="/uploads/${i.filename}" target="_blank">${i.filename}</a>${sizeTag}`;
+            return `<img src="${url}" style="max-width:200px;border-radius:6px"><br>
+                <a href="${url}" target="_blank">${i.filename}</a>${sizeTag}`;
         }
-        return `<a href="/uploads/${i.filename}" target="_blank">${i.filename}</a>${sizeTag}`;
+        return `<a href="${url}" target="_blank">${i.filename}</a>${sizeTag}`;
     }
 
     const isLink = i.content && i.content.startsWith("http");
@@ -734,14 +753,14 @@ function buildItemEl(i) {
     const content = buildItemContent(i);
     const isFile = i.type === "file";
     const dataValue = isFile
-        ? `/uploads/${i.filename}`
+        ? fileUrl(i)
         : (i.content || "").replace(/"/g, "&quot;");
     const tooltip = isFile ? "Click to download" : "Click to copy";
 
     // contextual slot — preview for files, edit for text, nothing otherwise
     const contextualBtn = getPreviewType(i.filename) !== "none" && getPreviewType(i.filename) !== "image"
         ? `<button class="icon-btn" id="prevbtn-${i.id}"
-           onclick="togglePreview(${i.id}, '${i.filename}')"
+           data-preview-id="${i.id}" data-preview-url="${escapeHtml(fileUrl(i))}"
            title="Preview"><i data-lucide="eye"></i></button>`
         : !isFile
             ? `<button class="icon-btn" onclick="editContent(${i.id})" title="Edit content"><i data-lucide="pencil-line"></i></button>`

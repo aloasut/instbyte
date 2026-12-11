@@ -15,7 +15,7 @@ import request from 'supertest'
 import fs from 'fs'
 import path from 'path'
 import { createRequire } from 'module'
-import { setup, resetDb, getApp } from '../helpers/setup.js'
+import { setup, resetDb, getApp, listUploadTree } from '../helpers/setup.js'
 
 const require = createRequire(import.meta.url)
 
@@ -30,11 +30,9 @@ function getUploadsDir() {
     return process.env.INSTBYTE_UPLOADS
 }
 
-// Helper — list all files currently in the uploads dir
+// Helper — list all files currently in the uploads tree (uploads/YYYY/MM/…)
 function getUploadedFiles() {
-    const dir = getUploadsDir()
-    if (!fs.existsSync(dir)) return []
-    return fs.readdirSync(dir)
+    return listUploadTree()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -66,7 +64,7 @@ describe('POST /upload', () => {
             .attach('file', Buffer.from('disk check'), 'diskcheck.txt')
 
         const uploadedFiles = getUploadedFiles()
-        expect(uploadedFiles.some(f => f === res.body.filename)).toBe(true)
+        expect(uploadedFiles).toContain(res.body.file_path)
     })
 
     it('uploaded file appears in GET /items/:channel', async () => {
@@ -193,10 +191,10 @@ describe('DELETE /item/:id — file cleanup', () => {
             .field('uploader', 'Alice')
             .attach('file', Buffer.from('delete me'), 'deleteme.txt')
 
-        const { id, filename } = uploadRes.body
+        const { id, file_path } = uploadRes.body
 
         // confirm file is on disk
-        const filePath = path.join(getUploadsDir(), filename)
+        const filePath = path.join(getUploadsDir(), file_path)
         expect(fs.existsSync(filePath)).toBe(true)
 
         // delete the item
@@ -258,7 +256,7 @@ describe('multiple uploads', () => {
 
         await request(getApp()).delete(`/item/${res2.body.id}`)
 
-        const keepPath = path.join(getUploadsDir(), res1.body.filename)
+        const keepPath = path.join(getUploadsDir(), res1.body.file_path)
         expect(fs.existsSync(keepPath)).toBe(true)
     })
 })

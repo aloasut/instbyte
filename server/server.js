@@ -20,37 +20,10 @@ const { pickLanIP } = require("./netutil");
 const config = require("./config");
 
 
-const UPLOADS_DIR = process.env.INSTBYTE_UPLOADS
-  || path.join(__dirname, "../uploads");
+const storage = require("./storage");
+const { runStartupMaintenance } = require("./migrate");
 
-// Create the uploads folder if it doesn't exist yet.
-// Needed for Docker — the volume mount replaces anything created during build.
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
-
-/* STARTUP ORPHAN SCAN
- Deletes any files in uploads dir that have no matching DB record.
- Catches ghost files left by aborted uploads before fix in v1.9.1 */
-function scanOrphans() {
-  fs.readdir(UPLOADS_DIR, (err, files) => {
-    if (err || !files || !files.length) return;
-
-    db.all("SELECT filename FROM items WHERE filename IS NOT NULL", (err, rows) => {
-      if (err) return;
-
-      const known = new Set(rows.map(r => r.filename));
-      files.forEach(file => {
-        if (!known.has(file)) {
-          const orphan = path.join(UPLOADS_DIR, file);
-          fs.unlink(orphan, err => {
-            if (!err) console.log("Orphan removed:", file);
-          });
-        }
-      });
-    });
-  });
-}
+const UPLOADS_DIR = storage.UPLOADS_DIR;
 
 const CLIENT_DIR = path.join(__dirname, "../client");
 
@@ -86,21 +59,30 @@ app.use("/uploads", (req, res, next) => {
 }, express.static(UPLOADS_DIR));
 app.use(express.static(CLIENT_DIR));
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, UPLOADS_DIR);
-  },
-  filename: (req, file, cb) => {
-    const safe = sanitiseFilename(file.originalname);
-    const unique = Date.now() + "-" + safe;
-    cb(null, unique);
-  },
-});
-
+// Uploads land in uploads/YYYY/MM, bucketed by the moment they arrive.
 const upload = multer({
-  storage,
+  // Browsers and the CLI send the file name as raw UTF-8. multer defaults to
+  // latin1, which turns "文档.txt" into mojibake on disk and in the UI.
+  defParamCharset: "utf8",
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      const dir = path.join(UPLOADS_DIR, storage.monthBucket(Date.now()));
+      fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    },
+    filename: (req, file, cb) => {
+      cb(null, storage.uploadBasename(file.originalname));
+    },
+  }),
   limits: { fileSize: config.storage.maxFileSize },
 });
+
+// Drop a file multer already wrote (failed upload) along with the month
+// folder it created if that is now empty.
+function discardUpload(file) {
+  try { fs.unlinkSync(file.path); } catch (e) { /* already gone */ }
+  storage.pruneEmptyMonthDirs(path.dirname(file.path));
+}
 
 // FILE SECURITY
 
@@ -135,14 +117,6 @@ const EXT_TO_MAGIC = {
   zip: 'zip',
   mp4: 'mp4',
 };
-
-function sanitiseFilename(name) {
-  return name
-    .replace(/[/\\?%*:|"<>\x00]/g, '_')  // strip path separators and dangerous chars
-    .replace(/\.{2,}/g, '.')              // collapse .. sequences
-    .trim()
-    .slice(0, 255);                        // max filename length
-}
 
 function checkMagicNumber(filePath, ext) {
   const group = EXT_TO_MAGIC[ext.toLowerCase()];
@@ -470,9 +444,8 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
 
   // Magic number check — verify file content matches its extension
   const ext = req.file.originalname.split('.').pop().toLowerCase();
-  const filePath = path.join(UPLOADS_DIR, req.file.filename);
-  if (!checkMagicNumber(filePath, ext)) {
-    fs.unlinkSync(filePath); // delete the suspicious file immediately
+  if (!checkMagicNumber(req.file.path, ext)) {
+    discardUpload(req.file); // delete the suspicious file immediately
     return res.status(400).json({ error: "File content does not match its extension" });
   }
 
@@ -481,6 +454,8 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
   const item = {
     type: "file",
     filename: req.file.filename,
+    // "YYYY/MM/<stored name>" — where the file sits inside the uploads dir
+    file_path: storage.toPosix(path.relative(UPLOADS_DIR, req.file.path)),
     size: req.file.size,
     channel,
     uploader,
@@ -488,13 +463,12 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
   };
 
   db.run(
-    `INSERT INTO items (type, filename, size, channel, uploader, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    ["file", item.filename, item.size, channel, uploader, item.created_at],
+    `INSERT INTO items (type, filename, file_path, size, channel, uploader, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ["file", item.filename, item.file_path, item.size, channel, uploader, item.created_at],
     function (dbErr) {
       if (dbErr) {
-        const orphan = path.join(UPLOADS_DIR, item.filename);
-        if (fs.existsSync(orphan)) fs.unlinkSync(orphan);
+        discardUpload(req.file);
         return res.status(500).json({ error: "Failed to save item" });
       }
       item.id = this.lastID;
@@ -507,10 +481,7 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
 // Multer error handler — catches file size limit and other upload errors
 app.use((err, req, res, next) => {
   if (err && err.code === "LIMIT_FILE_SIZE") {
-    if (req.file) {
-      const partial = path.join(UPLOADS_DIR, req.file.filename);
-      if (fs.existsSync(partial)) fs.unlinkSync(partial);
-    }
+    if (req.file) discardUpload(req.file);
     return res.status(413).json({ error: "File exceeds limit" });
   }
   next(err);
@@ -553,8 +524,12 @@ function handleTextPost(req, res) {
     function (err) {
       if (err) return res.status(500).json({ error: "Failed to save item" });
       item.id = this.lastID;
-      io.emit("new-item", item);
-      res.json(item);
+      // Mirror the item to uploads/YYYY/MM/*.md before announcing it
+      storage.syncTextMirrorRow(db, item.id).then(rel => {
+        if (rel) item.file_path = rel;
+        io.emit("new-item", item);
+        res.json(item);
+      });
     }
   );
 }
@@ -570,10 +545,7 @@ app.delete("/item/:id", (req, res) => {
   db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
     if (!item) return res.sendStatus(404);
 
-    if (item.filename) {
-      const filePath = path.join(UPLOADS_DIR, item.filename);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
+    storage.deleteStoredFile(item);
 
     db.run(`DELETE FROM items WHERE id=?`, [id], () => {
       seenBy.delete(parseInt(id));
@@ -591,8 +563,10 @@ app.post("/pin/:id", (req, res) => {
     `UPDATE items SET pinned = CASE WHEN pinned=1 THEN 0 ELSE 1 END WHERE id=?`,
     [id],
     () => {
-      io.emit("pin-update");
-      res.sendStatus(200);
+      storage.syncTextMirrorRow(db, id).then(() => {
+        io.emit("pin-update");
+        res.sendStatus(200);
+      });
     }
   );
 });
@@ -727,12 +701,7 @@ app.delete("/channels/:name", (req, res) => {
       }
 
       db.all("SELECT * FROM items WHERE channel=?", [name], (err, rows) => {
-        rows.forEach(item => {
-          if (item.filename) {
-            const filePath = path.join(UPLOADS_DIR, item.filename);
-            if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-          }
-        });
+        rows.forEach(item => storage.deleteStoredFile(item));
 
         db.run("DELETE FROM items WHERE channel=?", [name], () => {
           db.run("DELETE FROM channels WHERE name=?", [name], () => {
@@ -754,12 +723,7 @@ app.post("/channels/:name/clear", channelLimiter, (req, res) => {
   db.all("SELECT * FROM items WHERE channel=? AND pinned=0", [name], (err, rows) => {
     if (err) return res.status(500).json({ error: "DB error" });
 
-    rows.forEach(item => {
-      if (item.filename) {
-        const filePath = path.join(UPLOADS_DIR, item.filename);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
-    });
+    rows.forEach(item => storage.deleteStoredFile(item));
 
     db.run("DELETE FROM items WHERE channel=? AND pinned=0", [name], function (err) {
       if (err) return res.status(500).json({ error: "Clear failed" });
@@ -780,8 +744,10 @@ app.patch("/item/:id/move", (req, res) => {
 
   db.run("UPDATE items SET channel=? WHERE id=?", [channel, id], function (err) {
     if (err) return res.status(500).json({ error: "Move failed" });
-    io.emit("item-moved", { id: parseInt(id), channel });
-    res.json({ id, channel });
+    storage.syncTextMirrorRow(db, id).then(() => {
+      io.emit("item-moved", { id: parseInt(id), channel });
+      res.json({ id, channel });
+    });
   });
 });
 
@@ -798,8 +764,10 @@ app.patch("/item/:id/title", (req, res) => {
     function (err) {
       if (err) return res.status(500).json({ error: "Update failed" });
       if (this.changes === 0) return res.status(404).json({ error: "Item not found" });
-      io.emit("item-updated", { id: parseInt(id), title: title.trim() });
-      res.json({ id, title: title.trim() });
+      storage.syncTextMirrorRow(db, id).then(() => {
+        io.emit("item-updated", { id: parseInt(id), title: title.trim() });
+        res.json({ id, title: title.trim() });
+      });
     }
   );
 });
@@ -819,8 +787,10 @@ app.patch("/item/:id/content", (req, res) => {
     function (err) {
       if (err) return res.status(500).json({ error: "Update failed" });
       if (this.changes === 0) return res.status(404).json({ error: "Item not found or not editable" });
-      io.emit("item-updated", { id: parseInt(id), content: content.trim(), edited_at: editedAt });
-      res.json({ id, content: content.trim() });
+      storage.syncTextMirrorRow(db, id).then(() => {
+        io.emit("item-updated", { id: parseInt(id), content: content.trim(), edited_at: editedAt });
+        res.json({ id, content: content.trim() });
+      });
     }
   );
 });
@@ -846,8 +816,14 @@ app.patch("/channels/:name", (req, res) => {
       if (err) return res.status(400).json({ error: "Channel name already exists" });
 
       db.run("UPDATE items SET channel=? WHERE channel=?", [trimmed, oldName], () => {
-        io.emit("channel-renamed", { oldName, newName: trimmed });
-        res.json({ oldName, newName: trimmed });
+        // The channel name sits in the header of every text mirror
+        db.all("SELECT * FROM items WHERE channel=? AND type='text'", [trimmed], (err, rows) => {
+          const sync = err ? Promise.resolve() : storage.resyncTextMirrors(db, rows);
+          sync.then(() => {
+            io.emit("channel-renamed", { oldName, newName: trimmed });
+            res.json({ oldName, newName: trimmed });
+          });
+        });
       });
     });
   });
@@ -1197,7 +1173,13 @@ if (process.env.INSTBYTE_BOOT === '1') {
 
     console.log("");
     writeRuntimeConfig(localIP, PORT);
-    scanOrphans();
+
+    // Already serving. Bring the disk layout up to date behind the request
+    // path: move legacy uploads into monthly folders, refresh text mirrors,
+    // then remove files that no longer have a row.
+    runStartupMaintenance(db).catch(err => {
+      console.warn("Storage maintenance failed:", err.message);
+    });
   }).catch(err => {
     console.error("Failed to start server:", err.message);
     process.exit(1);

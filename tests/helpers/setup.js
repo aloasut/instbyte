@@ -53,6 +53,7 @@ const SCHEMA = `
     type       TEXT,
     content    TEXT,
     filename   TEXT,
+    file_path  TEXT DEFAULT NULL,
     size       INTEGER DEFAULT 0,
     channel    TEXT,
     uploader   TEXT,
@@ -123,6 +124,33 @@ async function waitForDbReady(db, maxWaitMs = 5000) {
 export async function resetDb() {
   await execSql(_db, SCHEMA)
   await seedDefaultChannels(_db)
+
+  // Uploads and text mirrors written by an earlier test must not leak into
+  // the next one — the DB is empty again, so the disk should be too.
+  clearUploadsDir()
+}
+
+// Remove everything inside the isolated uploads dir, keeping the dir itself.
+export function clearUploadsDir() {
+  const dir = process.env.INSTBYTE_UPLOADS
+  for (const entry of fs.readdirSync(dir)) {
+    fs.rmSync(path.join(dir, entry), { recursive: true, force: true })
+  }
+}
+
+// Every file under the uploads dir as a "/"-separated relative path, sorted —
+// files live in YYYY/MM subfolders, so a flat readdir is not enough.
+export function listUploadTree(dir = process.env.INSTBYTE_UPLOADS, prefix = '') {
+  let out = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix + entry.name
+    if (entry.isDirectory()) {
+      out = out.concat(listUploadTree(path.join(dir, entry.name), rel + '/'))
+    } else {
+      out.push(rel)
+    }
+  }
+  return out.sort()
 }
 
 /**
@@ -134,18 +162,21 @@ export function insertItem(fields) {
     type = 'text',
     content = 'test content',
     filename = null,
+    file_path = null,
     size = 0,
     channel = 'general',
     uploader = 'Tester',
     pinned = 0,
-    created_at = Date.now()
+    created_at = Date.now(),
+    title = '',
+    edited_at = null
   } = fields
 
   return new Promise((resolve, reject) => {
     _db.run(
-      `INSERT INTO items (type, content, filename, size, channel, uploader, pinned, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [type, content, filename, size, channel, uploader, pinned, created_at],
+      `INSERT INTO items (type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at],
       function (err) { err ? reject(err) : resolve(this.lastID) }
     )
   })

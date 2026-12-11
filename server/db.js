@@ -37,6 +37,9 @@ db.serialize(() => {
   db.run(`ALTER TABLE items ADD COLUMN size INTEGER DEFAULT 0`, () => { });
   db.run(`ALTER TABLE channels ADD COLUMN pinned INTEGER DEFAULT 0`, () => { });
 
+  // "YYYY/MM/<name>" — where the item's file sits inside the uploads dir.
+  // Text items have one too: their .md mirror. NULL on rows not migrated yet.
+  db.run(`ALTER TABLE items ADD COLUMN file_path TEXT DEFAULT NULL`, () => { });
   db.run(`ALTER TABLE items ADD COLUMN title TEXT DEFAULT ''`, () => { });
   db.run(`ALTER TABLE items ADD COLUMN edited_at INTEGER DEFAULT NULL`, () => { });
 
