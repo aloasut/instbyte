@@ -17,36 +17,118 @@
 
 <body>
 
-  <header class="app-header">
-    <div class="header-left">
-      <img src="/assets/logo.png" class="logo" id="appLogo">
-      <span class="app-name" id="appName">Instbyte</span>
-    </div>
-    <div class="header-center">
-      <div class="search-wrapper">
-        <span class="search-icon">🔍</span>
-        <input id="search" type="text" placeholder="Search across channels...">
-      </div>
-    </div>
-    <div class="header-right">
-      <span id="who" class="username-display" onclick="changeName()" title="Click to change name"></span>
-      <span id="onlineCount" class="online-count"></span>
-      <button id="themeToggle" onclick="cycleTheme()" class="link-btn theme-toggle" title="Toggle theme">🌙</button>
-      <button id="logoutBtn" onclick="logout()" class="logout-btn">logout</button>
-    </div>
-    </div>
-  </header>
+  <div class="shell">
 
-  <div id="broadcastBar" class="broadcast-bar" style="display:none">
-    <div class="broadcast-bar-inner">
-      <span class="broadcast-pulse"></span>
-      <span id="broadcastLabel">Someone is broadcasting</span>
-      <span id="broadcastViewers" class="broadcast-viewers"></span>
-      <div class="broadcast-bar-actions">
-        <button id="broadcastJoinBtn" class="broadcast-join-btn" onclick="joinBroadcast()">Join</button>
-        <button id="broadcastEndBtn" class="broadcast-end-btn" onclick="stopBroadcast()" style="display:none">End
-          broadcast</button>
+    <!-- What stays in view: the header, and the bar of a broadcast while one is live. -->
+    <div class="topbar">
+      <header class="app-header">
+        <button id="timelineBtn" class="icon-btn timeline-btn" type="button" title="Timeline"><i
+            data-lucide="history"></i></button>
+        <div class="header-left">
+          <img src="/assets/logo.png" class="logo" id="appLogo" alt="">
+          <span class="app-name" id="appName">Instbyte</span>
+        </div>
+        <div class="header-center">
+          <div class="search-wrapper">
+            <i data-lucide="search" class="search-icon"></i>
+            <input id="search" type="text" placeholder="Search across channels...">
+          </div>
+        </div>
+        <div class="header-right">
+          <span id="who" class="username-display" onclick="changeName()" title="Click to change name"></span>
+          <span id="onlineCount" class="online-count"></span>
+          <button id="themeToggle" onclick="cycleTheme()" class="icon-btn theme-toggle" type="button"
+            title="Toggle theme"></button>
+          <button id="logoutBtn" onclick="logout()" class="ghost-btn logout-btn" type="button"
+            title="Log out"><i data-lucide="log-out"></i><span>Log out</span></button>
+        </div>
+      </header>
+
+      <div id="broadcastBar" class="broadcast-bar" style="display:none">
+        <div class="broadcast-bar-inner">
+          <span class="broadcast-pulse"></span>
+          <span id="broadcastLabel">Someone is broadcasting</span>
+          <span id="broadcastViewers" class="broadcast-viewers"></span>
+          <div class="broadcast-bar-actions">
+            <button id="broadcastJoinBtn" class="broadcast-join-btn" onclick="joinBroadcast()">Join</button>
+            <button id="broadcastEndBtn" class="broadcast-end-btn" onclick="stopBroadcast()" style="display:none">End
+              broadcast</button>
+          </div>
+        </div>
       </div>
+    </div>
+
+    <!-- Beside the list: the days that have items. Narrow screens get it as a drawer. -->
+    <div class="tl-backdrop" id="tlBackdrop"></div>
+
+    <div class="layout">
+      <aside class="timeline" id="timeline" aria-label="Timeline">
+        <div class="tl-head">
+          <span>Timeline</span>
+          <button id="tlClose" class="icon-btn tl-close" type="button" onclick="closeTimeline()" title="Close"><i
+              data-lucide="x"></i></button>
+        </div>
+        <div class="tl-list" id="tlList"></div>
+      </aside>
+
+      <main class="container">
+        <div class="channel-bar">
+          <div class="channels" id="channels"></div>
+          <button class="add-channel" id="addChannelBtnDesktop" type="button" title="New channel">+</button>
+          <button class="add-channel-mobile" id="addChannelBtn" type="button" title="New channel">+</button>
+        </div>
+
+        <div class="composer">
+          <textarea id="msg" rows="1" placeholder="Type message or paste link"
+            onkeydown="handleEnter(event)"></textarea>
+          <button onclick="sendText()" class="send-btn" type="button">Send</button>
+          <input type="file" id="fileInput" hidden multiple>
+          <button onclick="fileInput.click()" class="ghost-btn" type="button">Upload</button>
+          <button id="startBroadcastBtn" onclick="startBroadcast()" class="ghost-btn broadcast-start-btn" type="button"
+            title="Start broadcasting your screen">📡 Broadcast</button>
+        </div>
+        <div class="composer-hint">Enter sends · Shift + Enter starts a new line · Drop files anywhere to upload</div>
+        <div id="uploadStatus" class="upload-status" style="display:none">
+          <div id="uploadText">Uploading...</div>
+          <div class="upload-track">
+            <div id="uploadBar" class="upload-bar"></div>
+          </div>
+        </div>
+
+        <!-- Which day from the timeline is on show, and the way back to the newest. -->
+        <div class="range-bar" id="rangeBar" hidden>
+          <i data-lucide="calendar" class="range-icon"></i>
+          <span class="range-text" id="rangeText"></span>
+          <button type="button" class="range-back" onclick="jumpTo(null)" title="Back to the newest items"><i
+              data-lucide="corner-up-left"></i>Latest</button>
+        </div>
+
+        <div id="items"></div>
+        <div id="loadMoreWrapper" style="display:none; text-align:center; margin:16px 0;">
+          <button id="loadMoreBtn" onclick="loadMore()" class="load-more-btn" type="button">Load more</button>
+        </div>
+
+        <footer class="join-guide" id="joinGuide">
+          <div class="join-title">Join from another device</div>
+          <div class="join-lead">Others share here with a browser — nothing to install.</div>
+          <div class="join-body">
+            <div class="join-steps">
+              <div class="join-step"><span class="join-num">1</span>Connect it to the same network as this computer: the
+                same Wi‑Fi or the same router.</div>
+              <div class="join-step"><span class="join-num">2</span>Open the address below in its browser, or scan the
+                code with a phone's camera.</div>
+              <div class="join-address">
+                <a id="joinUrl" class="join-url" target="_blank" rel="noopener"></a>
+                <button id="joinCopy" class="join-copy" type="button">Copy address</button>
+              </div>
+              <div class="join-step"><span class="join-num">3</span>Pick a name and a channel, then share.
+                <span id="joinPassphrase" class="join-passphrase" hidden>The passphrase is asked for first.</span></div>
+            </div>
+            <img id="joinQr" class="join-qr" alt="QR code with the address">
+          </div>
+          <div class="join-note">The address reaches this network only — not the internet.</div>
+        </footer>
+      </main>
     </div>
   </div>
 
@@ -54,71 +136,19 @@
     <div class="viewer-panel-header">
       <span id="viewerLabel">Broadcast</span>
       <div class="viewer-panel-actions">
-        <button onclick="captureToChannel()" class="viewer-capture-btn" title="Save frame to channel">📸
+        <button onclick="captureToChannel()" class="viewer-capture-btn" type="button" title="Save frame to channel">📸
           Capture</button>
-        <button onclick="raiseHand()" class="viewer-raise-btn" title="Raise hand">✋</button>
-        <button onclick="toggleAudio()" class="viewer-audio-btn" id="audioToggleBtn" title="Unmute audio">🔇</button>
-        <button onclick="toggleMinimize()" class="viewer-minimize-btn" title="Minimize">─</button>
-        <button onclick="leaveBroadcast()" class="viewer-close-btn" title="Leave broadcast">✕</button>
+        <button onclick="raiseHand()" class="viewer-raise-btn" type="button" title="Raise hand">✋</button>
+        <button onclick="toggleAudio()" class="viewer-audio-btn" id="audioToggleBtn" type="button"
+          title="Unmute audio">🔇</button>
+        <button onclick="toggleMinimize()" class="viewer-minimize-btn" type="button" title="Minimize">─</button>
+        <button onclick="leaveBroadcast()" class="viewer-close-btn" type="button" title="Leave broadcast">✕</button>
       </div>
     </div>
     <video id="viewerFrame" class="viewer-frame" autoplay playsinline muted></video>
   </div>
 
-  <div class="container">
-    <div class="channel-bar">
-      <div class="channels" id="channels"></div>
-      <button class="add-channel" id="addChannelBtnDesktop">+</button>
-      <button class="add-channel-mobile" id="addChannelBtn">+</button>
-    </div>
-
-    <div class="composer">
-      <textarea id="msg" rows="1" placeholder="Type message or paste link"
-        onkeydown="handleEnter(event)"></textarea>
-      <button onclick="sendText()">Send</button>
-      <input type="file" id="fileInput" hidden multiple>
-      <button onclick="fileInput.click()">Upload</button>
-      <button id="startBroadcastBtn" onclick="startBroadcast()" class="broadcast-start-btn"
-        title="Start broadcasting your screen">📡 Broadcast</button>
-    </div>
-    <div class="composer-hint">Enter sends · Shift + Enter starts a new line</div>
-    <div class="drop" id="drop">Drag files anywhere to upload</div>
-    <div id="uploadStatus"
-      style="display:none;background:#111827;color:#fff;padding:10px;border-radius:8px;margin-top:10px;font-size:13px;">
-      <div id="uploadText">Uploading...</div>
-      <div style="background:#374151;height:6px;border-radius:4px;margin-top:6px;">
-        <div id="uploadBar" style="width:0%;height:6px;background:#10b981;border-radius:4px;"></div>
-      </div>
-    </div>
-    <div id="items"></div>
-    <div id="loadMoreWrapper" style="display:none; text-align:center; margin:16px 0;">
-      <button id="loadMoreBtn" onclick="loadMore()" class="load-more-btn">Load more</button>
-    </div>
-
-    <footer class="join-guide" id="joinGuide">
-      <div class="join-title">Join from another device</div>
-      <div class="join-lead">Others share here with a browser — nothing to install.</div>
-      <div class="join-body">
-        <div class="join-steps">
-          <div class="join-step"><span class="join-num">1</span>Connect it to the same network as this computer: the
-            same Wi‑Fi or the same router.</div>
-          <div class="join-step"><span class="join-num">2</span>Open the address below in its browser, or scan the code
-            with a phone's camera.</div>
-          <div class="join-address">
-            <a id="joinUrl" class="join-url" target="_blank" rel="noopener"></a>
-            <button id="joinCopy" class="join-copy" type="button">Copy address</button>
-          </div>
-          <div class="join-step"><span class="join-num">3</span>Pick a name and a channel, then share.
-            <span id="joinPassphrase" class="join-passphrase" hidden>The passphrase is asked for first.</span></div>
-        </div>
-        <img id="joinQr" class="join-qr" alt="QR code with the address">
-      </div>
-      <div class="join-note">The address reaches this network only — not the internet.</div>
-    </footer>
-  </div>
-
-  <div id="dragOverlay"
-    style="position:fixed;inset:0;background:rgba(0,0,0,0.55);color:#fff;display:none;align-items:center;justify-content:center;font-size:28px;z-index:9999;pointer-events:none;">
+  <div id="dragOverlay" class="drag-overlay">
     Drop to upload
   </div>
 
@@ -128,14 +158,14 @@
       <img id="qrImg" src="" alt="QR">
       <div class="qr-url" id="qrUrl"></div>
     </div>
-    <button class="qr-toggle" onclick="toggleQR()">📡 Join</button>
+    <button class="qr-toggle" onclick="toggleQR()" type="button">📡 Join</button>
   </div>
 
   <div class="context-menu" id="channelMenu"></div>
 
   <div id="undoToast" class="undo-toast">
     <span id="undoMsg">Item deleted</span>
-    <button id="undoBtn" onclick="undoDelete()">Undo</button>
+    <button id="undoBtn" onclick="undoDelete()" type="button">Undo</button>
     <div id="undoProgress" class="undo-progress"></div>
   </div>
 

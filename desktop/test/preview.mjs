@@ -62,17 +62,19 @@ const SHOW_ALL = async channel => {
   return { ms: Math.round(performance.now() - started), count: items() };
 };
 
+// Every item with the whole of its content laid out — as a row has it once
+// it is unfolded.
 const SUMMARISE = () =>
   [...document.querySelectorAll("#items .item")].map(el => {
     const left = el.querySelector(".left");
-    const content = left.querySelector(":scope > :not(.meta):not(.item-title)");
+    const content = fillBody(el).firstElementChild;
     const body = content && (content.matches(".item-text-large, .markdown-body, a") ? content : content.querySelector(".item-text") || content);
     return {
       id: Number(el.dataset.itemId),
       type: left.dataset.type,
       name: left._name,
       shown: left.querySelector("a") ? left.querySelector("a").textContent : "",
-      uploader: left.querySelector(".uploader").textContent,
+      uploader: el.querySelector(".uploader").textContent,
       value: left._value,
       preview: !!document.getElementById("prevbtn-" + el.dataset.itemId),
       kind: body ? body.className || body.tagName.toLowerCase() : "(none)",
@@ -80,19 +82,23 @@ const SUMMARISE = () =>
     };
   });
 
+// Every picture that is a file of its own, once: the size it decodes to, or
+// "fallback" where the browser could make nothing of it and a glyph stands in.
 const PICTURES = async () => {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const out = [];
-  for (const first of [...document.querySelectorAll("#items .item img, #items .item .thumb-broken")]) {
-    const item = first.closest(".item");
-    if (!item) continue;
+  const items = [...document.querySelectorAll("#items .item")].filter(el => {
+    const left = el.querySelector(".left");
+    return left && left.dataset.type === "file" && /\.(jpe?g|png|gif)$/i.test(left._name || "");
+  });
+  for (const item of items) {
     item.scrollIntoView({ block: "center" });
-    const img = item.querySelector("img");
+    const img = item.querySelector(".item-thumb img");
     if (img) {
       await Promise.race([new Promise(resolve => { img.onload = resolve; img.onerror = resolve; if (img.complete) resolve(); }), pause(6000)]);
     }
     await pause(120);
-    const now = item.querySelector("img");
+    const now = item.querySelector(".item-thumb img");
     out.push({
       name: item.querySelector(".left")._name,
       result: now ? `${now.naturalWidth}x${now.naturalHeight}` : "fallback",
@@ -134,9 +140,11 @@ const COPY = id =>
       configurable: true,
       value: { writeText: text => { window.__copied = text; return Promise.resolve(); } },
     });
-    const left = document.querySelector(`.item[data-item-id="${id}"] .left`);
-    left.addEventListener("click", () => setTimeout(() => resolve({ text: window.__copied, flashed: left.classList.contains("flash") }), 80));
-    left.click();
+    const item = document.querySelector(`.item[data-item-id="${id}"]`);
+    const left = item.querySelector(".left");
+    // The Copy button: a click on a folded row unfolds it now.
+    item.querySelector("[data-copy]").click();
+    setTimeout(() => resolve({ text: window.__copied, flashed: left.classList.contains("flash") }), 80);
   });
 
 const SHOW_LARGE = id => {
@@ -238,7 +246,7 @@ export async function run() {
       }
 
       const copied = await inPage(COPY, entities.id);
-      check(copied.text === NOTES.find(note => note.name === "entities").content && copied.flashed, "click to copy gives the original text", JSON.stringify(copied).slice(0, 80));
+      check(copied.text === NOTES.find(note => note.name === "entities").content && copied.flashed, "the Copy button gives the original text", JSON.stringify(copied).slice(0, 80));
 
       const large = items.filter(item => item.value.length > 200000);
       check(large.length === 3 && large.every(item => item.kind === "item-text-large"), "the three big notes are folded");

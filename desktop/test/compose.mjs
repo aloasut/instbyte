@@ -3,7 +3,8 @@
  *
  * Typing in the app window: the web UI in WebKit, used as it is every day.
  * The box grows with what is typed, Enter sends and Shift+Enter starts a new
- * line, and the list keeps those line breaks. "+" for a channel works there —
+ * line, the list keeps those line breaks — once a row is unfolded, for a row
+ * shows one line until then. "+" for a channel works there —
  * the webview answers window.prompt with null, so the page asks in itself —
  * and what cannot be undone asks first. The bottom of the page says how
  * another device joins.
@@ -52,11 +53,13 @@ const PRESS = (key, flags = {}) => {
   return { stopped: event.defaultPrevented, value: box.value };
 };
 
-// The text items on the page, with how many lines each is drawn on.
+// The text items on the page, with how many lines each is drawn on. A row
+// is one line until it is unfolded; the whole of a note is laid out then.
 const NOTES = () => [...document.querySelectorAll("#items .item")]
   .filter(el => el.querySelector(".left") && el.querySelector(".left").dataset.type === "text")
   .map(el => {
     const left = el.querySelector(".left");
+    expandItem(el);
     const body = left.querySelector(".item-text, .markdown-body");
     let lines = 0;
     if (body) {
@@ -166,31 +169,53 @@ export async function run() {
       await inPage(TYPE, "");
     });
 
-    await test("a note is listed with its line breaks — plain, with markup in it, CRLF, a bare CR", async () => {
-      const plain = (await inPage(NOTES)).find(note => note.value === "first line\nsecond line");
-      that(plain && plain.kind === "item-text" && plain.lines === 2, "the plain note is drawn on two lines", JSON.stringify(plain));
-      equal(plain.text, "first line\nsecond line");
-
+    await test("a note is one line in the list until its row is unfolded — then its line breaks are kept: plain, with markup in it, CRLF, a bare CR", async () => {
+      const plainText = "first line\nsecond line";
       const markedText = "Title *important*\nsecond line here";
       await inPage(TYPE, markedText);
       await inPage(PRESS, "Enter");
-      await main.waitFor(itemShown(markedText), 10_000);
-      const marked = (await inPage(NOTES)).find(note => note.value === markedText);
-      that(marked && marked.kind === "markdown-body" && marked.lines === 2, "one with markup in it keeps its line break too, instead of being reflowed", JSON.stringify(marked));
-      that(marked.text.startsWith("Title important\nsecond line here"), "bold stays bold, and the second line is a second line", JSON.stringify(marked.text));
-
       const dos = "from Windows one\r\nfrom Windows two";
       const classicMac = "with a bare CR one\rwith a bare CR two";
       await inPage(text => postText(text), dos);
       await inPage(text => postText(text), classicMac);
-      await main.waitFor(itemShown(dos) && itemShown(classicMac), 10_000);
+      await main.waitFor(itemShown(markedText) && itemShown(dos) && itemShown(classicMac), 10_000);
+
+      // Folded: one line each — the first line, with the markup of a note
+      // left out — and nothing of a note laid out before its row is unfolded.
+      const FOLDED = () => [...document.querySelectorAll("#items .item")]
+        .filter(el => el.querySelector(".left") && el.querySelector(".left").dataset.type === "text")
+        .map(el => ({
+          value: el.querySelector(".left")._value,
+          line: el.querySelector(".item-line").textContent,
+          open: el.classList.contains("expanded"),
+          laidOut: el.querySelector(".item-body").childElementCount,
+          height: Math.round(el.getBoundingClientRect().height),
+        }));
+      await inPage(() => collapseItems());
+      const folded = await inPage(FOLDED);
+      check(folded.length >= 4 && folded.every(note => !note.open && note.height <= 44), "every row is one line", JSON.stringify(folded));
+      const lineOf = text => (folded.find(note => note.value === text) || {}).line;
+      equal(lineOf(markedText), "Title important", "a note with markup in it shows its first line, without the markup");
+      equal(lineOf(dos), "from Windows one", "one written with CRLF");
+      equal(lineOf(classicMac), "with a bare CR one", "one with a bare CR");
+      equal(lineOf(plainText), "first line", "a plain one");
+      check([markedText, dos, classicMac].every(text => (folded.find(note => note.value === text) || {}).laidOut === 0), "and nothing of a note is laid out until its row is unfolded");
+
+      // Unfolded: laid out as it was typed.
+      const plain = (await inPage(NOTES)).find(note => note.value === plainText);
+      that(plain && plain.kind === "item-text" && plain.lines === 2, "unfolded, the plain note is drawn on two lines", JSON.stringify(plain));
+      equal(plain.text, plainText);
+
+      const marked = (await inPage(NOTES)).find(note => note.value === markedText);
+      that(marked && marked.kind === "markdown-body" && marked.lines === 2, "one with markup in it keeps its line break too, instead of being reflowed", JSON.stringify(marked));
+      that(marked.text.startsWith("Title important\nsecond line here"), "bold stays bold, and the second line is a second line", JSON.stringify(marked.text));
+
       const shown = await inPage(NOTES);
       const windows = shown.find(note => note.value === dos);
       const bare = shown.find(note => note.value === classicMac);
       that(windows && windows.lines === 2, "CRLF reads as one line break, not two", JSON.stringify(windows));
       that(bare && bare.lines === 2, "a bare CR reads as the line break it was meant as", JSON.stringify(bare));
     });
-
     await test('"+" asks in the page, and the channel is made', async () => {
       equal(await main.eval(`String(prompt("Channel name?"))`), "null", "the webview answers window.prompt with null — why + used to do nothing");
       await inPage(() => document.getElementById("addChannelBtnDesktop").click());

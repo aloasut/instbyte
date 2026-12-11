@@ -70,7 +70,6 @@ function getStoredTheme() {
 
 function applyTheme(theme) {
     const root = document.documentElement;
-    const btn = document.getElementById("themeToggle");
 
     // Apply attribute EXACTLY
     if (theme === "dark") {
@@ -81,14 +80,17 @@ function applyTheme(theme) {
         root.removeAttribute("data-theme"); // auto
     }
 
-    if (!btn) return;
+    // The icon is the theme a press leads to.
+    setThemeIcon(theme === "dark" ? "sun" : theme === "light" ? "moon" : mq.matches ? "sun" : "moon");
+}
 
-    // Update icon based on CURRENT stored state
-    if (theme === "dark") btn.textContent = "☀️";
-    else if (theme === "light") btn.textContent = "🌙";
-    else {
-        btn.textContent = mq.matches ? "☀️" : "🌙";
-    }
+// The theme button's icon, drawn at once: the theme is first applied while
+// the page is still being read.
+function setThemeIcon(name) {
+    const btn = document.getElementById("themeToggle");
+    if (!btn) return;
+    btn.innerHTML = `<i data-lucide="${name}"></i>`;
+    if (typeof lucide !== "undefined") lucide.createIcons({ nodes: [btn] });
 }
 
 function cycleTheme() {
@@ -295,31 +297,88 @@ function renderText(text) {
 // survive because nothing is parsed. A line break written as a bare CR —
 // what some terminals and old Macs send — is shown as the line break it
 // was meant as: browsers draw a CR on its own as a space. CRLF and LF are
-// left as they are. More than eight lines start out folded.
+// left as they are.
 function plainText(text) {
     text = text.replace(/\r(?!\n)/g, "\n");
     const body = document.createElement("div");
     body.className = "item-text";
     body.textContent = text;
-    body.className = "item-text";
-    body.textContent = text;
-
-    if ((text.match(/\n/g) || []).length <= 8) return body;
-
-    body.classList.add("item-text-collapsed");
-    const more = document.createElement("button");
-    more.className = "item-text-expand-btn";
-    more.textContent = "Show more";
-    more.onclick = () => {
-        body.classList.remove("item-text-collapsed");
-        more.remove();
-    };
-
-    const wrap = document.createElement("div");
-    wrap.append(body, more);
-    return wrap;
+    return body;
 }
 
+// The one line a folded item shows: the first line that says something, with
+// the markup of a note taken out — "# Plan" reads "Plan". Bounded, and cut to
+// a manageable length first: this runs for every item of a long list.
+function firstLine(text) {
+    let line = "";
+    let fenced = false;
+    for (const raw of String(text).split(/\r\n|\r|\n/).slice(0, 60)) {
+        const trimmed = raw.trim();
+        if (/^(```|~~~)/.test(trimmed)) {
+            fenced = !fenced;
+            continue;
+        }
+        if (trimmed) {
+            line = fenced ? trimmed : trimmed.replace(/^.{0,3}(#{1,6}\s+|>\s*|[-*+]\s+|\d{1,4}[.)]\s+)/, "");
+            break;
+        }
+    }
+    return line.slice(0, 600)
+        .replace(/\[([^\]\n]{1,300})\]\([^)\s]{1,300}\)/g, "$1")
+        .replace(/(\*\*|__|~~)(.{1,300}?)\1/g, "$2")
+        .replace(/`([^`\n]{1,300})`/g, "$1")
+        .replace(/(^|[\s(])\*([^*\s]{1,300}?)\*(?!\w)/g, "$1$2")
+        .replace(/(^|[\s(])_([^_\s]{1,300}?)_(?!\w)/g, "$1$2")
+        .trim();
+}
+
+/* ── Days ──────────────────────────────────────────────────────
+   The timeline buckets by day, on the clock of the machine the server runs
+   on; the page reads those days as what they are, dates. */
+
+// "2026-12-11" for a time, on this machine's clock.
+function dayKey(ts) {
+    const date = new Date(ts);
+    if (isNaN(date.getTime())) return "";
+    return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+}
+
+function dayDate(day) {
+    const [year, month, date] = String(day).split("-").map(Number);
+    return new Date(year, month - 1, date);
+}
+
+// "Today", "Yesterday", or "Wed 10".
+function dayLabel(day) {
+    const date = dayDate(day);
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (date.toDateString() === now.toDateString()) return "Today";
+    if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return date.toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
+}
+
+// "Wed, Dec 10, 2026".
+function longDay(day) {
+    return dayDate(day).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+}
+
+// "December 2026".
+function monthLabel(day) {
+    return dayDate(day).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+// When an item came: the time on a day that is on show whole — today, or one
+// picked on the timeline — and otherwise its day, written short: the column
+// has to hold it beside a pin, in every language.
+function shortWhen(ts) {
+    const date = new Date(ts);
+    if (isNaN(date.getTime())) return "";
+    const today = date.toDateString() === new Date().toDateString();
+    return today || view.mode === "day"
+        ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+        : date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
+}
 function largeTextNotice(text) {
     const box = document.createElement("div");
     box.className = "item-text-large";
@@ -851,13 +910,59 @@ document.getElementById("items").addEventListener("click", e => {
         return;
     }
 
-    // A link or a button inside the item does its own thing; the click is not
-    // also a copy.
-    if (e.target.closest("a, button")) return;
+    // Copy, without unfolding first.
+    const copyBtn = e.target.closest("[data-copy]");
+    if (copyBtn) {
+        const left = copyBtn.closest(".item").querySelector(".left");
+        handleRowClick(left, "text", left._value);
+        return;
+    }
 
-    const left = e.target.closest(".left");
-    if (!left) return;
-    handleRowClick(left, left.dataset.type, left._value);
+    // A link or a button inside the item does its own thing; the click is not
+    // also an unfold or a copy.
+    if (e.target.closest("a, button, input, textarea")) return;
+
+    const item = e.target.closest(".item");
+    if (!item) return;
+
+    if (item.classList.contains("expanded")) {
+        // The whole of a text item, once it is unfolded: a click on it copies
+        // it — unless a part of it is being selected.
+        const left = item.querySelector(".left");
+        if (e.target.closest(".left") && left && left.dataset.type === "text" && !String(window.getSelection()).trim()) {
+            handleRowClick(left, "text", left._value);
+        }
+        return;
+    }
+
+    if (e.target.closest(".left")) expandItem(item);
+});
+
+// ⌘C or Ctrl+C with nothing selected copies the item that is unfolded — the
+// whole note, as its Copy button does. Not while the keyboard is in a field
+// of its own: a copy there is about that field, even when it selects nothing.
+document.addEventListener("copy", e => {
+    if (String(window.getSelection()).trim()) return;
+    const field = document.activeElement;
+    if (field && (field.tagName === "INPUT" || field.tagName === "TEXTAREA")) return;
+
+    const open = document.querySelector(".item.expanded");
+    const left = open && open.querySelector(".left");
+    if (!left || left.dataset.type !== "text") return;
+
+    e.clipboardData.setData("text/plain", left._value);
+    e.preventDefault();
+    left.classList.add("flash");
+    setTimeout(() => left.classList.remove("flash"), 800);
+});
+
+// A row that has the keyboard's focus unfolds on Enter or Space.
+document.getElementById("items").addEventListener("keydown", e => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("item")) {
+        e.preventDefault();
+        if (e.target.classList.contains("expanded")) collapseItem(e.target);
+        else expandItem(e.target);
+    }
 });
 
 // A picture inside a note that cannot load — a link that is no longer there,
@@ -867,6 +972,16 @@ document.getElementById("items").addEventListener("error", event => {
     if (event.target.tagName === "IMG") event.target.classList.add("img-broken");
 }, true);
 let openDropdown = null;
+
+// A row's "more" menu, closed wherever it is asked to be — and the row told,
+// so that its buttons do not fade while its menu is open.
+function closeMoreMenu() {
+    if (!openDropdown) return;
+    openDropdown.classList.remove("open");
+    const row = openDropdown.closest(".item");
+    if (row) row.classList.remove("menu-open");
+    openDropdown = null;
+}
 
 let pendingDeleteId = null;
 let pendingDeleteTimer = null;
@@ -916,14 +1031,11 @@ function toggleMoreMenu(e, id, currentChannel) {
     const moreDropdown = e.currentTarget.nextElementSibling;
     const isOpen = moreDropdown.classList.contains("open");
 
-    // close any other open dropdown
-    if (openDropdown && openDropdown !== moreDropdown) {
-        openDropdown.classList.remove("open");
-    }
+    // only one is open at a time
+    if (openDropdown && openDropdown !== moreDropdown) closeMoreMenu();
 
     if (isOpen) {
-        moreDropdown.classList.remove("open");
-        openDropdown = null;
+        closeMoreMenu();
         return;
     }
 
@@ -941,8 +1053,7 @@ function toggleMoreMenu(e, id, currentChannel) {
             btn.onclick = (ev) => {
                 ev.stopPropagation();
                 moveItem(id, ch.name);
-                moreDropdown.classList.remove("open");
-                openDropdown = null;
+                closeMoreMenu();
             };
             moveList.appendChild(btn);
         });
@@ -950,6 +1061,7 @@ function toggleMoreMenu(e, id, currentChannel) {
 
     moreDropdown.classList.add("open");
     openDropdown = moreDropdown;
+    moreDropdown.closest(".item").classList.add("menu-open");
 }
 
 async function moveItem(id, toChannel) {
@@ -961,11 +1073,10 @@ async function moveItem(id, toChannel) {
     // socket will handle the re-render via item-moved event
 }
 
-document.addEventListener("click", () => {
-    if (openDropdown) {
-        openDropdown.classList.remove("open");
-        openDropdown = null;
-    }
+document.addEventListener("click", e => {
+    closeMoreMenu();
+    // A click anywhere but on the item that is unfolded folds it.
+    if (!e.target.closest(".item.expanded")) collapseItems();
 });
 
 let channel = null;
@@ -1009,6 +1120,19 @@ function highlight() {
     if (el) el.classList.add("active");
 }
 
+/* ── How the list is read ──────────────────────────────────────
+   "live": the newest items first, older ones a page at a time. "day": one
+   day picked on the timeline beside the list — all of it. */
+
+const view = { mode: "live", day: null };
+
+// Only the latest request may draw: a channel switched, or a day picked,
+// while an earlier one was still on its way leaves nothing of that one.
+let loadSeq = 0;
+
+// The item that is unfolded, if any.
+let expandedId = null;
+
 function setChannel(c) {
     // flush any pending delete before switching
     if (pendingDeleteId !== null) {
@@ -1021,29 +1145,38 @@ function setChannel(c) {
     }
     unreadChannels.delete(c); // clear unread when switching to channel
     channel = c;
+    view.mode = "live";
+    view.day = null;
+    expandedId = null;
     renderChannels();
     highlight();
     load();
+    loadTimeline();
 }
 
 async function load(resetPage = true) {
     if (resetPage) currentPage = 1;
 
-    const res = await fetch(`/items/${channel}?page=${currentPage}`);
-    const data = await res.json();
+    const seq = ++loadSeq;
+    const forChannel = channel;
+    const url = view.mode === "day"
+        ? `/items/${encodeURIComponent(channel)}?day=${view.day}`
+        : `/items/${encodeURIComponent(channel)}?page=${currentPage}`;
+    const res = await fetch(url).catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => null) : null;
+    if (seq !== loadSeq || forChannel !== channel || !data || !Array.isArray(data.items)) return;
 
-    console.log("load called, page:", currentPage, "data:", data);
-
-    hasMoreItems = data.hasMore;
+    hasMoreItems = !!data.hasMore;
 
     if (currentPage === 1) {
         render(data.items);
     } else {
         renderMore(data.items);
     }
+    showRange(data);
 
-    const wrapper = document.getElementById("loadMoreWrapper");
-    wrapper.style.display = hasMoreItems ? "block" : "none";
+    document.getElementById("loadMoreWrapper").style.display = hasMoreItems ? "block" : "none";
+    syncTimeline();
 }
 
 async function loadMore() {
@@ -1051,6 +1184,218 @@ async function loadMore() {
     await load(false);
 }
 
+// How many items the day on show holds, and whether that is all of them.
+let rangeShown = 0;
+let rangeTruncated = false;
+
+// The line above the list that says which day is on show, with the way back.
+// A search shows every channel, so no one day is on show while it is on.
+function showRange(data) {
+    if (data) {
+        rangeShown = data.items.length;
+        rangeTruncated = !!data.truncated;
+    }
+    const bar = document.getElementById("rangeBar");
+    bar.hidden = !(view.mode === "day" && !searching());
+    if (bar.hidden) return;
+
+    document.getElementById("rangeText").textContent = rangeTruncated
+        ? `${longDay(view.day)} · the newest ${rangeShown} of more`
+        : `${longDay(view.day)} · ${rangeShown} item${rangeShown === 1 ? "" : "s"}`;
+}
+
+// A day picked on the timeline — or null for the newest items, live.
+async function jumpTo(day) {
+    const search = document.getElementById("search");
+    if (search.value.trim()) search.value = "";
+
+    view.mode = day ? "day" : "live";
+    view.day = day || null;
+    expandedId = null;
+    closeTimeline();
+    highlight();
+    await load();
+    window.scrollTo({ top: 0 });
+}
+
+/* ── The timeline ──────────────────────────────────────────────
+   Beside the list: an entry per day that has items, newest first, with how
+   much each holds. An entry brings its day into the list; "Latest" goes back
+   to the live list. While that list is scrolled, the entry of the day on top
+   of the window is the one marked. */
+
+let timelineSeq = 0;
+let timelineTimer = null;
+let liveDay = null; // the day on top of the live list; null when there is nothing to see
+let timelineDays = []; // what the server last said, for a redraw
+const foldedMonths = new Set(); // the months folded away on the timeline
+
+const searching = () => document.getElementById("search").value.trim() !== "";
+
+async function loadTimeline() {
+    const seq = ++timelineSeq;
+    const forChannel = channel;
+    const res = await fetch(`/timeline/${encodeURIComponent(channel)}`).catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => null) : null;
+    if (seq !== timelineSeq || forChannel !== channel || !data) return;
+    drawTimeline(Array.isArray(data.days) ? data.days.filter(entry => /^\d{4}-\d{2}-\d{2}$/.test(String(entry.day))) : []);
+}
+
+// Not on every event: a burst of items is one redraw.
+function timelineChanged() {
+    clearTimeout(timelineTimer);
+    timelineTimer = setTimeout(loadTimeline, 500);
+}
+
+// One entry of the timeline: a day, how much it holds, and a bar that shows
+// it next to the fullest day. `extra` marks the entry that is not a day —
+// the live list.
+function tlEntry(day, label, count, most, extra = "") {
+    const entry = document.createElement("button");
+    entry.type = "button";
+    entry.className = "tl-entry" + extra;
+    entry.dataset.day = day;
+    entry.title = day ? `Show ${longDay(day)} — ${count} item${count === 1 ? "" : "s"}` : "Show the newest items";
+
+    const text = document.createElement("span");
+    text.className = "tl-label";
+    text.textContent = label;
+    const bar = document.createElement("span");
+    bar.className = "tl-bar";
+    const fill = document.createElement("span");
+    fill.style.width = (most && count ? Math.max(10, Math.round(count / most * 100)) : 0) + "%";
+    bar.appendChild(fill);
+    const number = document.createElement("span");
+    number.className = "tl-count";
+    number.textContent = count || "";
+
+    entry.append(text, bar, number);
+    entry.onclick = () => jumpTo(day || null);
+    return entry;
+}
+
+// The heading of a month. Pressed, its days fold away — or come back.
+function tlMonth(day, folded) {
+    const month = day.slice(0, 7);
+    const name = monthLabel(day);
+    const heading = document.createElement("button");
+    heading.type = "button";
+    heading.className = "tl-month" + (folded ? " folded" : "");
+    heading.dataset.month = month;
+    heading.title = folded ? `Show the days of ${name}` : `Fold away the days of ${name}`;
+    heading.setAttribute("aria-expanded", String(!folded));
+
+    const text = document.createElement("span");
+    text.className = "tl-month-name";
+    text.textContent = name;
+    const chevron = document.createElement("i");
+    chevron.dataset.lucide = "chevron-down";
+    chevron.className = "tl-chevron";
+    heading.append(text, chevron);
+
+    heading.onclick = () => {
+        if (folded) foldedMonths.delete(month);
+        else foldedMonths.add(month);
+        drawTimeline(timelineDays);
+    };
+    return heading;
+}
+
+function drawTimeline(days) {
+    timelineDays = days;
+    const list = document.getElementById("tlList");
+    list.replaceChildren();
+
+    const most = days.reduce((top, entry) => Math.max(top, Number(entry.count) || 0), 0);
+    const total = days.reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+    list.appendChild(tlEntry("", "Latest", total, most, " tl-latest"));
+
+    let month = null;
+    let group = null;
+    for (const entry of days) {
+        if (entry.day.slice(0, 7) !== month) {
+            month = entry.day.slice(0, 7);
+            list.appendChild(tlMonth(entry.day, foldedMonths.has(month)));
+            group = document.createElement("div");
+            group.className = "tl-group";
+            list.appendChild(group);
+        }
+        group.appendChild(tlEntry(entry.day, dayLabel(entry.day), Number(entry.count) || 0, most));
+    }
+
+    if (!days.length) {
+        const empty = document.createElement("div");
+        empty.className = "tl-empty";
+        empty.textContent = "Nothing shared yet";
+        list.appendChild(empty);
+    }
+    safeCreateIcons(list);
+    markTimeline(true);
+}
+
+// Which entry is on show: the day picked — or, on the live list, the day at
+// the top of the window. None while a search is on: that is every channel's.
+// "Latest" is a way back, not a day, and is never the one marked. `follow`
+// brings the entry into view; it is for when the day changed, not for every
+// redraw — a timeline being read by hand is not to be pulled away.
+function markTimeline(follow = false) {
+    const list = document.getElementById("tlList");
+    const day = searching() ? null : view.mode === "day" ? view.day : liveDay;
+    let active = null;
+
+    for (const entry of list.querySelectorAll(".tl-entry")) {
+        const on = !!day && entry.dataset.day === day;
+        entry.classList.toggle("active", on);
+        if (on) active = entry;
+    }
+    if (!active || !follow || !active.offsetParent) return;
+
+    // Kept in view when the list, not the timeline, is what is being scrolled.
+    const top = active.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    if (top < list.scrollTop + 40 || top + active.offsetHeight > list.scrollTop + list.clientHeight - 8) {
+        list.scrollTop = Math.max(0, top - list.clientHeight / 2);
+    }
+}
+
+// The day of the item at the top of the window, for as far as the live list
+// goes. Pinned items are out of it: they sit at the top whatever day they
+// are from.
+let syncQueued = false;
+function syncTimeline() {
+    syncQueued = false;
+    if (view.mode !== "live") {
+        markTimeline();
+        return;
+    }
+    if (searching()) {
+        if (liveDay !== null) liveDay = null;
+        markTimeline();
+        return;
+    }
+
+    const top = document.querySelector(".topbar").getBoundingClientRect().bottom;
+    let day = null;
+    for (const row of document.querySelectorAll("#items .item:not(.pinned)")) {
+        if (row.getBoundingClientRect().bottom > top + 24) {
+            day = row.dataset.day || null;
+            break;
+        }
+    }
+    const changed = day !== liveDay;
+    liveDay = day;
+    markTimeline(changed);
+}
+
+window.addEventListener("scroll", () => {
+    if (syncQueued) return;
+    syncQueued = true;
+    requestAnimationFrame(syncTimeline);
+}, { passive: true });
+// On a narrow screen the timeline is a drawer that opens beside the list.
+function closeTimeline() {
+    document.getElementById("timeline").classList.remove("open");
+    document.getElementById("tlBackdrop").classList.remove("show");
+}
 // ========================
 // ITEM RENDERING
 // ========================
@@ -1077,8 +1422,7 @@ function sizeTagElement(size) {
 
     const span = document.createElement("span");
     const tone = getSizeTag(size);
-    if (tone) span.className = "size-tag " + tone;
-    else span.style.cssText = "font-size:11px;color:#9ca3af;margin-left:6px;";
+    span.className = "size-tag" + (tone ? " " + tone : "");
     span.textContent = label;
     return span;
 }
@@ -1113,8 +1457,7 @@ function buildItemContent(i) {
         const url = fileUrl(i);
 
         if (/\.(jpe?g|png|gif)$/i.test(name)) {
-            content.appendChild(picture(url, name, false));
-            content.appendChild(document.createElement("br"));
+            content.appendChild(picture(url, name, true));
         }
 
         const link = document.createElement("a");
@@ -1139,10 +1482,82 @@ function buildItemContent(i) {
     return content;
 }
 
+// The glyph that stands before a file in its row.
+function fileIcon(name) {
+    return { video: "film", audio: "music", pdf: "book-open", text: "file-text" }[getPreviewType(name)] || "file";
+}
+
+// The one line a folded item shows.
+function setLine(item) {
+    const data = item._item || {};
+    const line = item.querySelector(".item-line");
+    line.replaceChildren();
+
+    if (data.type === "file") {
+        line.appendChild(document.createTextNode(displayName(data)));
+        const tag = sizeTagElement(Number(data.size));
+        if (tag) line.appendChild(tag);
+        return;
+    }
+    const text = firstLine(String(data.content == null ? "" : data.content));
+    line.textContent = text || "…";
+    line.title = text;
+}
+
+// An item is one line until it is unfolded; the whole of it is made the first
+// time that happens — so a long list is a list of one-liners, not of a
+// hundred rendered notes.
+function fillBody(item) {
+    const body = item.querySelector(".item-body");
+    if (!body || body.dataset.filled) return body;
+    body.dataset.filled = "true";
+    if (item._item) body.appendChild(buildItemContent(item._item));
+    safeCreateIcons(body);
+    return body;
+}
+
+// One item is unfolded at a time: unfolding one folds the others.
+function expandItem(item) {
+    if (!item.classList.contains("expanded")) {
+        collapseItems(item);
+        item.classList.add("expanded");
+        expandedId = Number(item.dataset.itemId);
+        fillBody(item);
+        // A file that has a preview opens it as it unfolds.
+        const preview = item.querySelector("[data-preview-id]");
+        if (preview && !preview.classList.contains("preview-active")) {
+            togglePreview(Number(preview.dataset.previewId), preview.dataset.previewUrl);
+        }
+    }
+    const left = item.querySelector(".left");
+    if (left) left.title = left.dataset.type === "text" ? "Click to copy" : "";
+}
+
+function collapseItem(item) {
+    if (!item.classList.contains("expanded")) return;
+    item.classList.remove("expanded");
+    if (expandedId === Number(item.dataset.itemId)) expandedId = null;
+
+    // …and a preview it opened with it.
+    const preview = item.querySelector("[data-preview-id].preview-active");
+    const panel = item.querySelector(".preview-panel.open");
+    if (preview) preview.classList.remove("preview-active");
+    if (panel) panel.classList.remove("open");
+    if (openPreviewId === Number(item.dataset.itemId)) openPreviewId = null;
+
+    const left = item.querySelector(".left");
+    if (left) left.title = "Click to expand";
+}
+
+function collapseItems(except) {
+    document.querySelectorAll(".item.expanded").forEach(item => {
+        if (item !== except) collapseItem(item);
+    });
+}
+
 function buildItemEl(i) {
     const div = document.createElement("div");
-    div.className = "item";
-
+    div.className = "item" + (i.pinned ? " pinned" : "");
     if (newItemIds.has(i.id) && !i.pinned) {
         div.classList.add("item-new");
         setTimeout(() => {
@@ -1151,30 +1566,38 @@ function buildItemEl(i) {
         }, 4000);
     }
     div.dataset.itemId = i.id;
+    div.dataset.day = dayKey(i.created_at);
+    div.tabIndex = 0;
+    div._item = i;
+    if (i.id === expandedId) div.classList.add("expanded");
 
     const isFile = i.type === "file";
     const url = isFile ? fileUrl(i) : "";
-    // contextual slot — preview for files, edit for text, nothing otherwise
-    const kind = getPreviewType(i.filename);
+    const name = isFile ? displayName(i) : "";
+    const kind = isFile ? getPreviewType(name) : "none";
     const contextualBtn = isFile && kind !== "none" && kind !== "image"
         ? `<button class="icon-btn" id="prevbtn-${i.id}"
            data-preview-id="${i.id}" data-preview-url="${escapeHtml(url)}"
            title="Preview"><i data-lucide="eye"></i></button>`
-        : !isFile
-            ? `<button class="icon-btn" onclick="editContent(${i.id})" title="Edit content"><i data-lucide="pencil-line"></i></button>`
-            : "";
+        : "";
 
     div.innerHTML = `
     <div class="item-top">
+        <span class="item-when">${i.pinned ? '<i data-lucide="pin" class="pin-mark"></i>' : ""}<span class="when"></span></span>
         <div class="left">
-            <div class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></div>
-            <div class="meta">
-                <span class="uploader"></span>
-                <span class="seen-count" id="seen-${i.id}" style="display:none">👁 <span class="seen-num"></span></span>
-                ${getExpiryBadge(i.created_at)}
-            </div>
+            <span class="item-thumb"></span>
+            <span class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></span>
+            <span class="item-line"></span>
+            <div class="item-body"></div>
+        </div>
+        <div class="item-meta">
+            <span class="uploader"></span>
+            <span class="seen-count" id="seen-${i.id}" style="display:none"><i data-lucide="eye"></i><span class="seen-num"></span></span>
+            ${getExpiryBadge(i.created_at)}
         </div>
         <div class="item-actions">
+            ${isFile ? "" : `<button class="icon-btn" data-copy="${i.id}" title="Copy"><i data-lucide="copy"></i></button>`}
+            ${isFile ? "" : `<button class="icon-btn" onclick="editContent(${i.id})" title="Edit"><i data-lucide="pencil-line"></i></button>`}
             ${contextualBtn}
             <button class="icon-btn ${i.pinned ? "pinned" : ""}" onclick="pin(${i.id})" title="${i.pinned ? "Unpin" : "Pin"}">
                 <i data-lucide="${i.pinned ? "pin-off" : "pin"}"></i>
@@ -1204,25 +1627,49 @@ function buildItemEl(i) {
     // come back out character for character when it is copied.
     const left = div.querySelector(".left");
     left.dataset.type = isFile ? "file" : "text";
-    left.dataset.tooltip = isFile ? "Click to download" : "Click to copy";
+    left.title = "Click to expand";
     left._value = isFile ? url : String(i.content == null ? "" : i.content);
-    left._name = isFile ? displayName(i) : "";
-    left.querySelector(".item-title").textContent = String(i.title == null ? "" : i.title);
-    left.querySelector(".uploader").textContent = String(i.uploader == null ? "" : i.uploader);
+    left._name = isFile ? name : "";
 
-    const body = buildItemContent(i);
+    const title = String(i.title == null ? "" : i.title);
+    const titleEl = div.querySelector(".item-title");
+    titleEl.textContent = title;
+    titleEl.title = title;
+    div.querySelector(".when").textContent = shortWhen(i.created_at);
+    div.querySelector(".uploader").textContent = String(i.uploader == null ? "" : i.uploader);
+    setLine(div);
+
     if (isFile) {
-        const tag = sizeTagElement(i.size);
-        if (tag) body.appendChild(tag);
+        const thumb = div.querySelector(".item-thumb");
+        if (kind === "image") {
+            const img = document.createElement("img");
+            img.loading = "lazy";
+            img.decoding = "async";
+            img.alt = "";
+            img.src = url;
+            img.onerror = () => {
+                img.replaceWith(fileGlyph(name));
+                safeCreateIcons(thumb);
+            };
+            thumb.appendChild(img);
+        } else {
+            thumb.appendChild(fileGlyph(name));
+        }
     }
-    left.insertBefore(body, left.querySelector(".meta"));
 
     // The channel is the item's own text: not spliced into an inline handler.
-    const channel = String(i.channel == null ? "" : i.channel);
-    div.querySelector(".more-btn").onclick = e => toggleMoreMenu(e, i.id, channel);
+    const channelOfItem = String(i.channel == null ? "" : i.channel);
+    div.querySelector(".more-btn").onclick = e => toggleMoreMenu(e, i.id, channelOfItem);
 
+    if (i.id === expandedId) fillBody(div);
     seenObserver.observe(div);
     return div;
+}
+
+function fileGlyph(name) {
+    const glyph = document.createElement("i");
+    glyph.dataset.lucide = fileIcon(name);
+    return glyph;
 }
 function editTitle(id) {
     const titleEl = document.getElementById("item-title-" + id);
@@ -1275,9 +1722,10 @@ function editTitle(id) {
         input.replaceWith(fresh);
     }
 
+    // As in the edit box: these keys are the field's, not the page's.
     input.addEventListener("keydown", e => {
-        if (e.key === "Enter") { e.preventDefault(); save(); }
-        if (e.key === "Escape") { e.preventDefault(); restore(); }
+        if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); save(); }
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); restore(); }
     });
 
     input.addEventListener("blur", save);
@@ -1289,46 +1737,46 @@ function editContent(id) {
 
     const leftEl = itemEl.querySelector(".left");
     if (!leftEl) return;
-
-    // the current text, exactly as it was shared
+    // The text exactly as it was shared.
     const current = leftEl._value || "";
 
-    // find the content node — everything except .meta and .item-title
-    const metaEl = leftEl.querySelector(".meta");
-    const titleEl = leftEl.querySelector(".item-title");
+    // Edited in place, where the whole of it is shown.
+    expandItem(itemEl);
+    const body = fillBody(itemEl);
 
-    // collect content nodes (not meta, not title)
-    const contentNodes = Array.from(leftEl.childNodes).filter(n => {
-        if (n === metaEl) return false;
-        if (n === titleEl) return false;
-        return true;
-    });
-
-    // replace content nodes with textarea
     const textarea = document.createElement("textarea");
     textarea.className = "edit-textarea";
     textarea.value = current;
-
-    contentNodes.forEach(n => n.remove());
-    leftEl.insertBefore(textarea, metaEl);
+    body.replaceChildren(textarea);
     textarea.focus();
 
-    // auto-height
-    textarea.style.height = Math.max(80, textarea.scrollHeight) + "px";
-    textarea.addEventListener("input", () => {
+    // As tall as its text: the lines, the padding, and the border.
+    const fit = () => {
         textarea.style.height = "auto";
-        textarea.style.height = textarea.scrollHeight + "px";
-    });
+        const border = textarea.offsetHeight - textarea.clientHeight;
+        textarea.style.height = Math.max(80, textarea.scrollHeight + border) + "px";
+    };
+    fit();
+    textarea.addEventListener("input", fit);
 
     let done = false;
+
+    // The item as it is now, whole, in place of the box.
+    const show = () => {
+        body.replaceChildren();
+        delete body.dataset.filled;
+        fillBody(itemEl);
+    };
 
     async function save() {
         if (done) return;
         done = true;
 
         const newContent = textarea.value.trim();
-        if (!newContent) { restore(); return; }
-        if (newContent === current) { restore(); return; }
+        if (!newContent || newContent === current) {
+            show();
+            return;
+        }
 
         const res = await fetch(`/item/${id}/content`, {
             method: "PATCH",
@@ -1336,65 +1784,59 @@ function editContent(id) {
             body: JSON.stringify({ content: newContent })
         });
 
-        if (!res.ok) { done = false; restore(); return; }
-
-        leftEl._value = newContent;
-        restoreWithContent(newContent);
-    }
-
-    function restore() {
-        if (done) return;
-        done = true;
-        restoreWithContent(current);
-    }
-
-    function restoreWithContent(text) {
-        textarea.remove();
-
-        let node;
-        if (isLink(text)) {
-            node = document.createElement("a");
-            node.href = text;
-            node.target = "_blank";
-            node.rel = "noopener noreferrer";
-            node.textContent = text;
-        } else {
-            node = renderText(text);
+        if (!res.ok) {
+            done = false; // still in the box: it can be tried again
+            return;
         }
 
-        leftEl.insertBefore(node, metaEl);
+        leftEl._value = newContent;
+        if (itemEl._item) itemEl._item.content = newContent;
+        setLine(itemEl);
+        show();
     }
+
+    const leave = () => {
+        if (done) return;
+        done = true;
+        show();
+    };
+
+    // The box's keys stay in the box: the page's own Escape would also fold
+    // the row around it, in the same press.
     textarea.addEventListener("keydown", e => {
         // Ctrl+Enter or Cmd+Enter saves
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
+            e.stopPropagation();
             save();
         }
         if (e.key === "Escape") {
             e.preventDefault();
-            restore();
+            e.stopPropagation();
+            leave();
         }
     });
 
     // blur saves only if focus didn't move to another part of same item
-    textarea.addEventListener("blur", e => {
+    textarea.addEventListener("blur", () => {
         setTimeout(() => {
-            if (!itemEl.contains(document.activeElement)) {
-                save();
-            }
+            if (!itemEl.contains(document.activeElement)) save();
         }, 150);
     });
 }
-
 function render(data) {
     const el = document.getElementById("items");
     el.innerHTML = "";
     if (!data.length) {
+        // Nothing of what was unfolded is left to unfold.
+        expandedId = null;
         el.innerHTML = `<div class="empty-state">Nothing here yet — paste, type, or drop a file to share</div>`;
         return;
     }
     data.forEach(i => el.appendChild(buildItemEl(i)));
     safeCreateIcons(el);
+    // The row that was unfolded is not on this page any more.
+    if (expandedId !== null && !el.querySelector(".item.expanded")) expandedId = null;
 }
 
 function renderMore(data) {
@@ -1417,7 +1859,7 @@ function renderGrouped(data, truncated = false) {
         truncated = true;
     }
     if (!data.length) {
-        el.innerHTML = "<div style='color:#6b7280;margin-top:10px;'>No results</div>";
+        el.innerHTML = `<div class="empty-state">No results</div>`;
         return;
     }
 
@@ -1436,13 +1878,18 @@ function renderGrouped(data, truncated = false) {
         grouped[ch].push(item);
     });
 
+    // What was unfolded is not among these.
+    expandedId = null;
+    markTimeline();
+
     Object.keys(grouped).forEach(ch => {
+        // Each channel's finds are a section of the list, with its name.
         const section = document.createElement("div");
-        section.style.marginTop = "20px";
+        section.className = "search-group";
 
         const heading = document.createElement("div");
-        heading.style.cssText = "font-size:13px;font-weight:600;color:#6b7280;margin-bottom:8px;";
-        heading.textContent = ch.toUpperCase();
+        heading.className = "search-heading";
+        heading.textContent = ch;
         section.appendChild(heading);
 
         grouped[ch].forEach(i => section.appendChild(buildItemEl(i)));
@@ -1699,6 +2146,10 @@ socket.on("new-item", item => {
     if (document.getElementById("search").value.trim() !== "") return;
 
     if (item.channel === channel) {
+        timelineChanged();
+        // On a day from the timeline, only what lands on that day joins the list.
+        if (view.mode === "day" && dayKey(item.created_at) !== view.day) return;
+
         const container = document.getElementById("items");
 
         const empty = container.querySelector(".empty-state");
@@ -1728,6 +2179,11 @@ socket.on("new-item", item => {
 
         safeCreateIcons(el);
         if (item.uploader !== uploader) playChime();
+        syncTimeline();
+        if (view.mode === "day") {
+            rangeShown += 1;
+            showRange();
+        }
 
     } else if (item.uploader !== uploader) {
         if (!item.pinned) newItemIds.add(item.id);
@@ -1739,8 +2195,15 @@ socket.on("new-item", item => {
 socket.on("delete-item", id => {
     // don't reload if this item is already removed or pending
     if (id == pendingDeleteId) return;
+    if (expandedId === Number(id)) expandedId = null;
     const el = document.querySelector(`[data-item-id="${id}"]`);
     if (el) el.remove();
+    timelineChanged();
+    // One fewer on the day on show.
+    if (el && view.mode === "day") {
+        rangeShown = Math.max(0, rangeShown - 1);
+        showRange();
+    }
 
     // show empty state if no items left
     const items = document.getElementById("items");
@@ -1750,42 +2213,34 @@ socket.on("delete-item", id => {
 });
 
 socket.on("item-updated", ({ id, title, content, edited_at }) => {
+    const itemEl = document.querySelector(`.item[data-item-id="${id}"]`);
+    if (!itemEl) return;
+
     if (title !== undefined) {
         const titleEl = document.getElementById("item-title-" + id);
         if (titleEl) {
-            titleEl.innerText = title;
+            titleEl.textContent = title;
+            titleEl.title = title;
             titleEl.style.display = title ? "" : "none";
         }
+        if (itemEl._item) itemEl._item.title = title;
     }
 
     if (content !== undefined) {
-        const itemEl = document.querySelector(`.item[data-item-id="${id}"]`);
-        if (!itemEl) return;
         const leftEl = itemEl.querySelector(".left");
-        if (!leftEl) return;
-
-        // only update if not currently being edited
-        if (leftEl.querySelector(".edit-textarea")) return;
+        // not while it is being edited right here
+        if (!leftEl || leftEl.querySelector(".edit-textarea")) return;
 
         leftEl._value = content;
+        if (itemEl._item) itemEl._item.content = content;
+        setLine(itemEl);
 
-        const metaEl = leftEl.querySelector(".meta");
-        const titleEl = leftEl.querySelector(".item-title");
-        Array.from(leftEl.childNodes).forEach(n => {
-            if (n !== metaEl && n !== titleEl) n.remove();
-        });
-
-        let node;
-        if (isLink(content)) {
-            node = document.createElement("a");
-            node.href = content;
-            node.target = "_blank";
-            node.rel = "noopener noreferrer";
-            node.textContent = content;
-        } else {
-            node = renderText(content);
+        const body = itemEl.querySelector(".item-body");
+        delete body.dataset.filled;
+        if (itemEl.classList.contains("expanded")) {
+            body.replaceChildren();
+            fillBody(itemEl);
         }
-        leftEl.insertBefore(node, metaEl);
     }
 });
 socket.on("seen-update", ({ id, count }) => {
@@ -1812,6 +2267,7 @@ socket.on("item-moved", ({ id, channel: toChannel }) => {
     if (toChannel !== channel) {
         // item left this channel — remove it from view
         load();
+        timelineChanged();
     }
 });
 
@@ -1835,7 +2291,10 @@ socket.on("channel-deleted", ({ name }) => {
 socket.on("channel-cleared", ({ name }) => {
     // Someone cleared this channel — reload if we're viewing it. Pinned items
     // survive on the server, so load() naturally re-renders them.
-    if (channel === name) load();
+    if (channel === name) {
+        load();
+        timelineChanged();
+    }
 });
 
 socket.on("channel-renamed", ({ oldName, newName }) => {
@@ -1893,6 +2352,7 @@ async function runSearch(raw) {
     const data = await res.json().catch(() => []);
     if (seq !== searchSeq || box.value.trim() !== q) return;
     renderGrouped(data, res.headers.get("x-search-truncated") === "1");
+    showRange();
 }
 document.addEventListener("paste", async e => {
     const active = document.activeElement;
@@ -2143,16 +2603,17 @@ function showChannelMenu(e, ch) {
 
     menu.innerHTML = `
     <button onclick="toggleChannelPin('${ch.name}')">
-      ${ch.pinned ? "📍 Unpin channel" : "📌 Pin channel"}
+      <i data-lucide="${ch.pinned ? "pin-off" : "pin"}"></i>${ch.pinned ? "Unpin channel" : "Pin channel"}
     </button>
     <div class="menu-divider"></div>
-    <button onclick="renameChannelPrompt('${ch.name}')">✎&nbsp; Rename</button>
-    <button onclick="clearChannel('${ch.name}')">🧹&nbsp; Clear channel</button>
+    <button onclick="renameChannelPrompt('${ch.name}')"><i data-lucide="pencil-line"></i>Rename</button>
+    <button onclick="clearChannel('${ch.name}')"><i data-lucide="eraser"></i>Clear channel</button>
     <button class="${ch.pinned ? "muted" : "danger"}"
       ${ch.pinned ? "" : `onclick="deleteChannel('${ch.name}')"`}>
-      🗑&nbsp; Delete${ch.pinned ? " (pinned)" : ""}
+      <i data-lucide="trash-2"></i>Delete${ch.pinned ? " (pinned)" : ""}
     </button>
   `;
+    safeCreateIcons(menu);
 
     if (window.innerWidth <= 640) {
         // mobile — bottom sheet, no positioning needed
@@ -2296,6 +2757,23 @@ document.addEventListener("keydown", e => {
     // Escape — close state in priority order
     if (e.key === "Escape") {
 
+        // The timeline's drawer, where it is one.
+        if (document.getElementById("timeline").classList.contains("open")) {
+            closeTimeline();
+            return;
+        }
+
+        // 0. fold the item that is unfolded — unless the key is meant for a
+        //    field inside it, such as the box it is being edited in, or it
+        //    has a preview open, which closes first
+        const open = document.querySelector(".item.expanded");
+        const inAField = open && active !== open && open.contains(active)
+            && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
+        if (open && !inAField && !open.querySelector(".preview-panel.open")) {
+            collapseItems();
+            return;
+        }
+
         // 1. blur any focused input first
         if (active && (active.id === "msg" || active.id === "search")) {
             if (active.id === "search" && active.value) {
@@ -2317,10 +2795,9 @@ document.addEventListener("keydown", e => {
             return;
         }
 
-        // 3. close move dropdown
+        // 3. close the row's menu
         if (openDropdown) {
-            openDropdown.classList.remove("open");
-            openDropdown = null;
+            closeMoreMenu();
             return;
         }
 
@@ -2358,11 +2835,8 @@ function closeAllBottomSheets() {
     bottomSheetBackdrop.classList.remove('open');
     // close context menu
     document.getElementById('channelMenu').classList.remove('open');
-    // close any open move dropdown
-    if (openDropdown) {
-        openDropdown.classList.remove('open');
-        openDropdown = null;
-    }
+    // close a row's menu, where one is open
+    closeMoreMenu();
 }
 
 // ============================================================
@@ -2858,7 +3332,21 @@ socket.on('broadcast-reaction-received', ({ from }) => {
     }
     await loadChannels();
     load();
+    loadTimeline();
     showJoinGuide(info);
+    safeCreateIcons(document.querySelector(".shell"));
+
+    // On a narrow screen the timeline waits in a drawer.
+    const openDrawer = () => {
+        const opening = !document.getElementById("timeline").classList.contains("open");
+        document.getElementById("timeline").classList.toggle("open", opening);
+        document.getElementById("tlBackdrop").classList.toggle("show", opening);
+    };
+    document.getElementById("timelineBtn").addEventListener("click", e => {
+        e.stopPropagation();
+        openDrawer();
+    });
+    document.getElementById("tlBackdrop").addEventListener("click", closeTimeline);
 
     // Check if a broadcast is already live when page loads
     const broadcastRes = await fetch('/broadcast/status');

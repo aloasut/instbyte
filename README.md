@@ -96,8 +96,10 @@ One person runs the server — everyone else on the same WiFi opens the URL in t
 - Type or paste text → hit Enter (Shift + Enter starts a new line; the box grows with the text) (a paste too long for a note — over 100 KB — is shared as a text file instead)
 - Paste anywhere on the page → auto-sends text or uploads images directly
 - Drag a file anywhere onto the page → uploads
-- Click any text item → copies to clipboard
-- Click any file item → downloads
+- Click a row → the whole note unfolds; a click anywhere else folds it
+- Copy a note → its Copy button, a click on the unfolded note, or `Ctrl/Cmd + C` with nothing selected
+- Click a file's row → the picture shows, and its name is a link that opens or downloads it
+- Timeline on the left → every day that has items; click one to see that whole day
 
 Everything syncs in real time across all connected devices. Content auto-deletes after 24 hours.
 
@@ -193,6 +195,10 @@ The difference between *a tool you use* and *a tool you own.*
 
 **Rich content** — markdown rendering (raw HTML in a note is sanitised), syntax highlighting for code, inline image preview, video and audio playback, PDF preview, and text file viewing — all without downloading.
 
+**Timeline** — beside the list, one entry per day that has items, under its month, newest first, with how much each holds. An entry brings its whole day into the list; **Latest** goes back to the live list. While the list is scrolled, the day on top of the window is the one marked, and the timeline follows along. A month folds away on a press. On a narrow screen the timeline is a drawer behind the clock icon in the header.
+
+**One-line rows** — every item is one line in the list — the first line of a note, a file's name and size — so a long history stays scannable. A click unfolds the whole of it: line breaks kept, markdown rendered, a file's preview opened. One row is open at a time. The whole of a note is laid out only once it is unfolded, which is what keeps a long list quick.
+
 **Search** — full-text search across all channels. It shows the newest 100 matches and says so when there were more, so a short query in a long-lived channel never freezes the page.
 
 **Smart port handling** — if port 3000 is busy, Instbyte finds the next available port automatically.
@@ -241,7 +247,9 @@ For HTTPS setup and advanced network configuration, see the [Deployment Guide](d
 | `Enter` | Send message |
 | `Shift + Enter` | New line in the message box |
 | `/` | Focus search (outside text fields) |
-| `Escape` | Close previews, menus, dialogs, or blur input |
+| `Enter` / `Space` on a row | Unfold it, or fold it |
+| `Ctrl/Cmd + C` | Copy the unfolded note, when nothing is selected |
+| `Escape` | Fold the open row, close previews, menus, dialogs, or blur input |
 | `Ctrl/Cmd + Enter` | Send message |
 | `Ctrl/Cmd + K` | Jump to message input |
 | `Tab` | Cycle channels |
