@@ -9,7 +9,7 @@ Instbyte.app
 └── server/ + client/           the same code as `npx instbyte`
 ```
 
-The **main window is the web UI**, served on `http://localhost:<port>` by a server process the app runs in the background. Everything configurable lives in **Instbyte → Settings…** (`⌘,`). Other devices connect over the LAN exactly as they always do.
+The **main window is the web UI**, served on `http://localhost:<port>` by a server process the app runs in the background. Everything configurable lives in the **settings window** — the gear at the top right of the main window, **Instbyte → Settings…**, or `⌘,`. Other devices connect over the LAN exactly as they always do.
 
 ## Build
 
@@ -53,7 +53,7 @@ From then on, opening the app starts the server and the main window goes straigh
 
 ## Settings
 
-**Instbyte → Settings…** (`⌘,`), or **设置…** in the menu bar icon's menu.
+The gear at the top right of the main window; **Instbyte → Settings…** (`⌘,`); or **设置…** in the menu bar icon's menu. The first two open the same window.
 
 | Section | What it covers |
 |---|---|
@@ -95,7 +95,8 @@ Two small files are kept outside it, where macOS expects them:
 ## Window behaviour
 
 - **Closing the main window** hides it; the server keeps running and the menu bar icon stays. Click the icon (or the Dock icon) to bring the window back. Can be changed in settings.
-- **Closing the settings window** only closes it. The app lives in the menu bar: the icon's menu, the Dock icon and **⌘,** bring the window back — before a folder has been chosen, that is the welcome.
+- **Closing the settings window** only closes it, as the first run does once a folder is chosen. The gear in the main window, the icon's menu in the menu bar, the Dock icon and **⌘,** bring it back; before a folder has been chosen, that is the welcome.
+- **The web UI has no bridge into the app.** It is served to every device on the network, so it is given none. What it can do is follow a link, and the shell answers two: `instbyte://settings` opens the settings window, `instbyte://open-in-browser` opens `http://localhost:<port>` in the default browser. Neither is ever navigated to. The page shows its settings button only when the shell has said it is in the app (`window.__INSTBYTE_DESKTOP__`, set before the page is read); in any other browser there is no such button.
 - **⌘Q, or Quit in the Dock's menu** stops the server and quits — with a window open, with the window closed, on first run, with no window at all. Stopping is a matter of milliseconds; the server ends the pages' connections itself instead of waiting for them.
 - **When the server cannot start** — a folder that cannot be written, a port range that is taken — the main window comes forward and says why, with **重试** and **打开设置**.
 - **Start at login** launches the app in the background without showing a window.
@@ -148,7 +149,7 @@ The rounds live in `desktop/test/`. Each one starts the app — or just its serv
 | `boundaries` | The server over HTTP and websockets: values of the wrong type, messages that used to take it down, names in any script, search wildcards, size limits, the rate limit, a passphrase, config that makes no sense |
 | `preview` | The web UI in the real app window (WebKit): a 400-megapixel picture, files that lie or did not finish, text in other encodings, notes with markup in them, 5 MB of text, every preview button |
 | `volume` | A data directory with a history: 4,000 notes (200 of them 100 KB), 200 files, mirrors missing or out of date, orphans — coming up on it, listing, search, edits, clearing the channel |
-| `compose` | Typing in the app window: the box grows with the text, Enter sends and Shift+Enter starts a new line, notes keep their line breaks once their row is unfolded, "+" for a channel asks in the page (the webview answers `window.prompt` with null), what cannot be undone asks first, and the bottom of the page says how another device joins |
+| `compose` | Typing in the app window: the box grows with the text, Enter sends and Shift+Enter starts a new line, notes keep their line breaks once their row is unfolded, "+" for a channel asks in the page (the webview answers `window.prompt` with null), what cannot be undone asks first; the Join button's card says how another device joins and the page has no box for it; inside the app the gear opens the settings window; Broadcast says what it is before anything is shared — in the app it offers a browser, elsewhere it asks for the screen |
 | `timeline` | The timeline beside the list and rows of one line, in the real app window: notes on thirty-three days across a year and a half are listed newest first under their months, an entry brings its whole day into the list, the day on top of the window is the one marked while the list scrolls and the timeline follows along, a month folds away; a row unfolds on a click and folds on a click anywhere else; a copy — button, click on the open note, ⌘C — gives the text as it was shared |
 | `lifecycle` | The system talking to the app: the Dock icon clicked, ⌘Q, a quit from outside (as from the Dock's menu) — with the window shown, closed, the settings open, on first run — and an app that has outlived the process that launched it. Every one ends with the server gone and the port free |
 | `packaged` | Not one of the default rounds: `npm run desktop:test -- packaged` runs the release bundle from `npm run desktop:build` as it is handed over — complete, signed, serving, no test hook in it |
@@ -161,5 +162,5 @@ To see why the app did something, start a debug build with `INSTBYTE_DESKTOP_TES
 ## Limits
 
 - Apple Silicon only has been tested; Intel needs the `x86_64-apple-darwin` sidecar and a `--target x86_64-apple-darwin` build.
-- Screen broadcast relies on `getDisplayMedia`, which WKWebView does not support. Use **在浏览器中打开** for that.
+- Screen broadcast relies on `getDisplayMedia`, which the webview does not support: WebKit has it behind a private switch only. **Broadcast** in the main window says so, and offers to open the page in the default browser, where it works. **在浏览器中打开** in the menu does the same.
 - The app is not notarized. It runs without warnings on the Mac it was built on.

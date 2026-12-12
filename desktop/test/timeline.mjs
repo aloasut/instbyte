@@ -296,7 +296,7 @@ export async function run() {
       // A click anywhere else folds it.
       await inPage(() => document.body.click());
       const shut = (await inPage(ROWS)).find(entry => entry.id === longId);
-      check(!shut.open && !shut.shown && shut.height <= 44 && shut.line === "first line of a long note", "a click anywhere else folds it again", { open: shut.open, shown: shut.shown, height: shut.height });
+      that(!shut.open && !shut.shown && shut.height <= 44 && shut.line === "first line of a long note", "a click anywhere else folds it again", shut);
       equal(await main.eval(`document.querySelector('#items .item[data-item-id="${longId}"] .left').title`), "Click to expand", "and a click is to unfold again");
     });
 

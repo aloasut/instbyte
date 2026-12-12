@@ -84,13 +84,32 @@ function applyTheme(theme) {
     setThemeIcon(theme === "dark" ? "sun" : theme === "light" ? "moon" : mq.matches ? "sun" : "moon");
 }
 
+// A Lucide icon in a button, drawn at once: for the icons that change while
+// the page runs.
+function setIcon(button, name) {
+    button.innerHTML = `<i data-lucide="${name}"></i>`;
+    if (typeof lucide !== "undefined") lucide.createIcons({ nodes: [button] });
+}
+
 // The theme button's icon, drawn at once: the theme is first applied while
 // the page is still being read.
 function setThemeIcon(name) {
     const btn = document.getElementById("themeToggle");
-    if (!btn) return;
-    btn.innerHTML = `<i data-lucide="${name}"></i>`;
-    if (typeof lucide !== "undefined") lucide.createIcons({ nodes: [btn] });
+    if (btn) setIcon(btn, name);
+}
+
+/* ── Inside the desktop app ─────────────────────────────────────
+   The desktop app shows this page in a window of its own. It is the same page
+   every other device gets, with no bridge into the app (it is served to the
+   whole network), so what it may ask of the shell is a link, `instbyte://...`:
+   the shell answers it and never lets it navigate. The shell says that it is
+   there before the page is read. */
+const inDesktop = !!window.__INSTBYTE_DESKTOP__;
+if (inDesktop) document.documentElement.classList.add("in-desktop");
+
+/** Ask the desktop app for something: its settings, or this page in a browser. */
+function appLink(request) {
+    location.href = `instbyte://${request}`;
 }
 
 function cycleTheme() {
@@ -1980,30 +1999,7 @@ async function changeName() {
     document.getElementById("who").innerText = uploader;
 }
 
-let qrLoaded = false;
-
-async function toggleQR() {
-    const card = document.getElementById("qrCard");
-    card.classList.toggle("open");
-
-    if (card.classList.contains("open") && !qrLoaded) {
-        const res = await fetch("/info");
-        const { url } = await res.json();
-        document.getElementById("qrUrl").innerText = url;
-
-        // Generate the QR client-side — no network call, works fully offline.
-        const qr = qrcode(0, "M");   // type 0 = auto-size, "M" error correction
-        qr.addData(url);
-        qr.make();
-        document.getElementById("qrImg").src = qr.createDataURL(6, 4);
-
-        qrLoaded = true;
-    }
-}
-
-/* ── Joining from another device ─────────────────────────────── */
-
-// The address as a QR code, made on the page — no network call.
+// The address as a QR code, made on the page: no network call.
 function qrDataUrl(text, cell, margin) {
     if (typeof qrcode !== "function") return "";
     try {
@@ -2016,29 +2012,46 @@ function qrDataUrl(text, cell, margin) {
     }
 }
 
-// At the bottom of the page: how another machine joins. The address is the
-// server's own on the network — localhost would reach only this computer.
-function showJoinGuide(info) {
-    const url = info && info.url;
-    if (typeof url !== "string" || !document.getElementById("joinGuide")) return;
+// The server's address on the network, put on the clipboard. localhost would
+// reach only this computer.
+function copyAddress(url) {
+    const copied = ok => notice(ok ? "Address copied" : "Copying is blocked by this browser. Select the address instead.");
+    if (window.isSecureContext && navigator.clipboard) {
+        navigator.clipboard.writeText(url).then(() => copied(true), () => copied(legacyCopy(url)));
+    } else {
+        copied(legacyCopy(url));
+    }
+}
 
-    const link = document.getElementById("joinUrl");
-    link.textContent = url;
-    link.href = url;
+/* ── Joining from another device ─────────────────────────────── */
 
-    document.getElementById("joinPassphrase").hidden = !info.hasAuth;
-    const image = document.getElementById("joinQr");
-    image.src = qrDataUrl(url, 5, 8);
-    image.hidden = !image.src;
+// What /info said about the server, once the page has asked it.
+let pageInfo = null;
+let qrLoaded = false;
 
-    document.getElementById("joinCopy").onclick = () => {
-        const copied = ok => notice(ok ? "Address copied" : "Copying is blocked by this browser — select it instead.");
-        if (window.isSecureContext && navigator.clipboard) {
-            navigator.clipboard.writeText(url).then(() => copied(true), () => copied(legacyCopy(url)));
-        } else {
-            copied(legacyCopy(url));
-        }
-    };
+// The Join button's card: how another machine joins. It is drawn the first
+// time it is opened, with the address as a code and as a line to copy, and a
+// passphrase only when the server asks for one.
+async function toggleQR() {
+    const card = document.getElementById("qrCard");
+    card.classList.toggle("open");
+    if (!card.classList.contains("open") || qrLoaded) return;
+    qrLoaded = true;
+
+    try {
+        const info = pageInfo || (await (await fetch("/info")).json());
+        const url = info && info.url;
+        if (typeof url !== "string") return;
+
+        document.getElementById("qrUrl").innerText = url;
+        const image = document.getElementById("qrImg");
+        image.src = qrDataUrl(url, 6, 4);
+        image.hidden = !image.src;
+        document.getElementById("qrPassphrase").hidden = !info.hasAuth;
+        document.getElementById("qrCopy").onclick = () => copyAddress(url);
+    } catch (e) {
+        qrLoaded = false; // not drawn: the next opening tries again
+    }
 }
 document.addEventListener("click", e => {
     const widget = document.querySelector(".qr-widget");
@@ -2843,6 +2856,35 @@ function closeAllBottomSheets() {
 // BROADCAST
 // ============================================================
 
+// The button's two states: what it starts, and what stops it.
+function setBroadcastButton(live) {
+    const startBtn = document.getElementById('startBroadcastBtn');
+    if (!startBtn) return;
+    const [icon, text] = live ? ['square', 'Stop'] : ['screen-share', 'Broadcast'];
+    startBtn.innerHTML = `<i data-lucide="${icon}"></i><span>${text}</span>`;
+    if (typeof lucide !== "undefined") lucide.createIcons({ nodes: [startBtn] });
+    startBtn.classList.toggle('is-live', live);
+    startBtn.title = live ? 'Stop sharing your screen' : 'Broadcast: share your screen live with everyone on this page';
+    startBtn.onclick = live ? stopBroadcast : startBroadcast;
+}
+
+/** What Broadcast is, said before anything is shared: every time, since what
+ *  comes next is the system's own prompt for a screen. True to go on. */
+function explainBroadcast() {
+    if (inDesktop) {
+        return askConfirm({
+            title: 'Broadcast',
+            message: 'Broadcast shares your screen live with everyone who has this page open on the network. They watch it in a floating window, and can save a frame to a channel or raise a hand.\n\nThis app window cannot share a screen. To broadcast, open this page in a browser on this Mac, and press Broadcast there.',
+            ok: 'Open in browser'
+        });
+    }
+    return askConfirm({
+        title: 'Broadcast your screen',
+        message: 'Broadcast shares your screen live with everyone who has this page open on the network. They watch it in a floating window, and can save a frame to a channel or raise a hand.\n\nNext, the browser asks which screen or window to share. It runs until you press Stop.',
+        ok: 'Start broadcasting'
+    });
+}
+
 async function startBroadcast() {
     if (!window.isSecureContext) {
         showBroadcastSecureWarning();
@@ -2856,6 +2898,17 @@ async function startBroadcast() {
         return;
     }
 
+    if (!(await explainBroadcast())) return;
+    if (inDesktop) {
+        // The shell opens this page in the default browser: there is nothing to start here.
+        appLink('open-in-browser');
+        return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        say('This browser cannot share a screen, so Broadcast does not work here.');
+        return;
+    }
+
     const channelNames = channels.map(c => c.name);
     broadcastChannel = channelNames.includes('general') ? 'general' : channelNames[0];
 
@@ -2866,14 +2919,20 @@ async function startBroadcast() {
             audio: true
         });
 
-        // Mix in microphone if available — failure is silent, broadcast continues without mic
+        // Mix in microphone if available; failure is silent, and the broadcast goes on without it
         try {
             const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
             micStream.getAudioTracks().forEach(track => stream.addTrack(track));
         } catch (e) {
-            // Mic denied or unavailable — continue without it
+            // Mic denied or unavailable: continue without it
         }
     } catch (e) {
+        // Choosing nothing in the browser's prompt, or closing it, is a choice
+        // and is not reported. Anything else is: a click that does nothing
+        // tells nobody why.
+        if (!e || e.name !== 'NotAllowedError') {
+            say(`The screen could not be shared: ${(e && (e.message || e.name)) || e}.`);
+        }
         return;
     }
 
@@ -2901,12 +2960,7 @@ async function startBroadcast() {
         await audioCtx.resume();
     } catch (e) { }
 
-    const startBtn = document.getElementById('startBroadcastBtn');
-    if (startBtn) {
-        startBtn.textContent = '⏹ Stop';
-        startBtn.classList.add('is-live');
-        startBtn.onclick = stopBroadcast;
-    }
+    setBroadcastButton(true);
 
     stream.getVideoTracks()[0].addEventListener('ended', () => {
         stopBroadcast();
@@ -2918,13 +2972,8 @@ async function stopBroadcast() {
 
     isBroadcasting = false;
 
-    // Reset UI immediately — before any async calls that might fail
-    const startBtn = document.getElementById('startBroadcastBtn');
-    if (startBtn) {
-        startBtn.textContent = '📡 Broadcast';
-        startBtn.classList.remove('is-live');
-        startBtn.onclick = startBroadcast;
-    }
+    // Reset UI immediately, before any async call that might fail
+    setBroadcastButton(false);
 
     // Close all peer connections to viewers
     peerConnections.forEach(pc => pc.close());
@@ -2935,7 +2984,7 @@ async function stopBroadcast() {
         broadcastStream = null;
     }
 
-    // Best effort — server may already be down
+    // Best effort: the server may already be down
     try {
         await fetch('/broadcast/end', {
             method: 'POST',
@@ -2985,7 +3034,8 @@ function showBroadcastBar(data) {
 
     if (!bar) return;
 
-    label.textContent = `${data.uploader} is broadcasting`;
+    label.textContent = `${data.uploader} is broadcasting their screen`;
+    joinBtn.title = `Watch ${data.uploader}'s screen live`;
     bar.style.display = 'block';
 
     // Show end button only to the broadcaster
@@ -3023,10 +3073,16 @@ function joinBroadcast() {
     const joinBtn = document.getElementById('broadcastJoinBtn');
     if (joinBtn) joinBtn.style.display = 'none';
 
-    // Reset position to default top-right on each join
+    // Top right again on each join. On a wide window it hangs from under the
+    // header and the bar of the broadcast, which carries the way out of it; a
+    // phone has it as a sheet from the bottom.
     panel.style.left = '';
     panel.style.top = '';
     panel.style.right = '20px';
+    if (getComputedStyle(panel).top !== 'auto') {
+        const bar = document.querySelector(".topbar");
+        panel.style.top = `${Math.round(bar.getBoundingClientRect().height) + 12}px`;
+    }
 
     makeDraggable(panel);
     socket.emit('broadcast-join');
@@ -3043,7 +3099,7 @@ function leaveBroadcast() {
     // Reset audio button to muted state
     const audioBtn = document.getElementById('audioToggleBtn');
     if (audioBtn) {
-        audioBtn.textContent = '🔇';
+        setIcon(audioBtn, 'volume-x');
         audioBtn.title = 'Unmute audio';
     }
 
@@ -3107,7 +3163,7 @@ function showBroadcastSecureWarning() {
     // Hide after 6 seconds
     setTimeout(() => {
         bar.style.display = 'none';
-        label.textContent = 'Someone is broadcasting';
+        label.textContent = 'Someone is broadcasting their screen';
     }, 6000);
 }
 
@@ -3123,7 +3179,7 @@ function toggleAudio() {
     if (!video || !btn) return;
 
     video.muted = !video.muted;
-    btn.textContent = video.muted ? '🔇' : '🔊';
+    setIcon(btn, video.muted ? 'volume-x' : 'volume-2');
     btn.title = video.muted ? 'Unmute audio' : 'Mute audio';
 }
 
@@ -3333,7 +3389,7 @@ socket.on('broadcast-reaction-received', ({ from }) => {
     await loadChannels();
     load();
     loadTimeline();
-    showJoinGuide(info);
+    pageInfo = info;
     safeCreateIcons(document.querySelector(".shell"));
 
     // On a narrow screen the timeline waits in a drawer.

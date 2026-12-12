@@ -39,6 +39,9 @@
           <span id="onlineCount" class="online-count"></span>
           <button id="themeToggle" onclick="cycleTheme()" class="icon-btn theme-toggle" type="button"
             title="Toggle theme"></button>
+          <!-- Shown inside the desktop app only, where the shell answers the link; ⌘, does the same. -->
+          <button id="settingsBtn" onclick="appLink('settings')" class="icon-btn settings-btn" type="button"
+            title="Settings (⌘,)"><i data-lucide="settings"></i></button>
           <button id="logoutBtn" onclick="logout()" class="ghost-btn logout-btn" type="button"
             title="Log out"><i data-lucide="log-out"></i><span>Log out</span></button>
         </div>
@@ -47,10 +50,10 @@
       <div id="broadcastBar" class="broadcast-bar" style="display:none">
         <div class="broadcast-bar-inner">
           <span class="broadcast-pulse"></span>
-          <span id="broadcastLabel">Someone is broadcasting</span>
+          <span id="broadcastLabel">Someone is broadcasting their screen</span>
           <span id="broadcastViewers" class="broadcast-viewers"></span>
           <div class="broadcast-bar-actions">
-            <button id="broadcastJoinBtn" class="broadcast-join-btn" onclick="joinBroadcast()">Join</button>
+            <button id="broadcastJoinBtn" class="broadcast-join-btn" onclick="joinBroadcast()" title="Watch their screen live">Join</button>
             <button id="broadcastEndBtn" class="broadcast-end-btn" onclick="stopBroadcast()" style="display:none">End
               broadcast</button>
           </div>
@@ -85,7 +88,8 @@
           <input type="file" id="fileInput" hidden multiple>
           <button onclick="fileInput.click()" class="ghost-btn" type="button">Upload</button>
           <button id="startBroadcastBtn" onclick="startBroadcast()" class="ghost-btn broadcast-start-btn" type="button"
-            title="Start broadcasting your screen">📡 Broadcast</button>
+            title="Broadcast: share your screen live with everyone on this page"><i
+              data-lucide="screen-share"></i><span>Broadcast</span></button>
         </div>
         <div class="composer-hint">Enter sends · Shift + Enter starts a new line · Drop files anywhere to upload</div>
         <div id="uploadStatus" class="upload-status" style="display:none">
@@ -108,26 +112,6 @@
           <button id="loadMoreBtn" onclick="loadMore()" class="load-more-btn" type="button">Load more</button>
         </div>
 
-        <footer class="join-guide" id="joinGuide">
-          <div class="join-title">Join from another device</div>
-          <div class="join-lead">Others share here with a browser — nothing to install.</div>
-          <div class="join-body">
-            <div class="join-steps">
-              <div class="join-step"><span class="join-num">1</span>Connect it to the same network as this computer: the
-                same Wi‑Fi or the same router.</div>
-              <div class="join-step"><span class="join-num">2</span>Open the address below in its browser, or scan the
-                code with a phone's camera.</div>
-              <div class="join-address">
-                <a id="joinUrl" class="join-url" target="_blank" rel="noopener"></a>
-                <button id="joinCopy" class="join-copy" type="button">Copy address</button>
-              </div>
-              <div class="join-step"><span class="join-num">3</span>Pick a name and a channel, then share.
-                <span id="joinPassphrase" class="join-passphrase" hidden>The passphrase is asked for first.</span></div>
-            </div>
-            <img id="joinQr" class="join-qr" alt="QR code with the address">
-          </div>
-          <div class="join-note">The address reaches this network only — not the internet.</div>
-        </footer>
       </main>
     </div>
   </div>
@@ -136,13 +120,16 @@
     <div class="viewer-panel-header">
       <span id="viewerLabel">Broadcast</span>
       <div class="viewer-panel-actions">
-        <button onclick="captureToChannel()" class="viewer-capture-btn" type="button" title="Save frame to channel">📸
-          Capture</button>
-        <button onclick="raiseHand()" class="viewer-raise-btn" type="button" title="Raise hand">✋</button>
+        <button onclick="captureToChannel()" class="viewer-capture-btn" type="button" title="Save this frame to a channel"><i
+            data-lucide="camera"></i>Capture</button>
+        <button onclick="raiseHand()" class="viewer-raise-btn" type="button" title="Raise hand"><i
+            data-lucide="hand"></i></button>
         <button onclick="toggleAudio()" class="viewer-audio-btn" id="audioToggleBtn" type="button"
-          title="Unmute audio">🔇</button>
-        <button onclick="toggleMinimize()" class="viewer-minimize-btn" type="button" title="Minimize">─</button>
-        <button onclick="leaveBroadcast()" class="viewer-close-btn" type="button" title="Leave broadcast">✕</button>
+          title="Unmute audio"><i data-lucide="volume-x"></i></button>
+        <button onclick="toggleMinimize()" class="viewer-minimize-btn" type="button" title="Minimize"><i
+            data-lucide="minus"></i></button>
+        <button onclick="leaveBroadcast()" class="viewer-close-btn" type="button" title="Leave broadcast"><i
+            data-lucide="x"></i></button>
       </div>
     </div>
     <video id="viewerFrame" class="viewer-frame" autoplay playsinline muted></video>
@@ -154,11 +141,15 @@
 
   <div class="qr-widget">
     <div class="qr-card" id="qrCard">
-      <div class="qr-label">Join on network</div>
-      <img id="qrImg" src="" alt="QR">
+      <div class="qr-label">Join from another device</div>
+      <div class="qr-lead">On the same network, open this address in its browser — or scan the code with a phone.</div>
+      <img id="qrImg" src="" alt="QR code with the address">
       <div class="qr-url" id="qrUrl"></div>
+      <button id="qrCopy" class="qr-copy" type="button"><i data-lucide="copy"></i>Copy address</button>
+      <div id="qrPassphrase" class="qr-passphrase" hidden>The passphrase is asked for first.</div>
     </div>
-    <button class="qr-toggle" onclick="toggleQR()" type="button">📡 Join</button>
+    <button class="qr-toggle" onclick="toggleQR()" type="button" title="How another device joins"><i
+        data-lucide="qr-code"></i>Join</button>
   </div>
 
   <div class="context-menu" id="channelMenu"></div>

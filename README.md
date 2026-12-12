@@ -62,7 +62,7 @@ npm ci
 npm run desktop:build
 ```
 
-Open the app, pick a folder, share — the main window is the same web UI, and data folder, port, password and branding are in **Instbyte → Settings…**. Other devices connect over the LAN as usual. It lives in the menu bar: closing the window leaves the server running, **⌘Q** stops it. See the [Desktop App Guide](docs/desktop-app.md).
+Open the app, pick a folder, share — the main window is the same web UI, and data folder, port, password and branding are in **Settings**: the gear at the top right of the window, **Instbyte → Settings…**, or `⌘,`. Other devices connect over the LAN as usual. It lives in the menu bar: closing the window leaves the server running, **⌘Q** stops it. See the [Desktop App Guide](docs/desktop-app.md).
 
 ### What's on disk
 
@@ -205,7 +205,7 @@ The difference between *a tool you use* and *a tool you own.*
 
 **Short-lived by design** — content auto-deletes after 24 hours by default. Configure retention per your needs, or disable cleanup entirely.
 
-**QR join** — built-in QR code so phones can join instantly without typing the URL. The bottom of the page spells out the steps for another device: same network, open the address or scan the code.
+**QR join** — the **Join** button holds a card with what another device needs: the server's address on the network, to open or to copy, and a QR code so phones can join without typing it.
 
 **Dark mode** — follows system preference automatically. Override with the toggle in the header.
 
@@ -233,7 +233,11 @@ The difference between *a tool you use* and *a tool you own.*
 
 One person shares their screen — everyone else on the network watches live in their browser. No plugins, no accounts, no external services. Built on WebRTC.
 
+**Broadcast** says what it will do before anything is shared — your screen, live, to everyone who has this page open — and only then asks the browser which screen or window to share. While it runs, the others see a bar at the top of the page with a **Join** button, and your button becomes **Stop**.
+
 Viewers can save the current frame to a channel, raise a hand to notify the broadcaster, and toggle audio from the panel.
+
+In the desktop app the window cannot share a screen, so Broadcast offers to open the page in your default browser — where it works.
 
 For HTTPS setup and advanced network configuration, see the [Deployment Guide](docs/deployment.md#broadcasting).
 

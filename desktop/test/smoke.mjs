@@ -131,6 +131,19 @@ export async function run() {
     equal(windows[0].label, "main");
     equal(windows[0].url, `http://localhost:${PORT}/`);
     check(windows[0].visible, "the main window is on screen");
+
+    // The settings window is gone after the first run. The page has the way
+    // back: a button the shell answers.
+    await session.page("main").waitFor(`!!document.getElementById("settingsBtn") && document.documentElement.classList.contains("in-desktop")`);
+    await session.page("main").eval(`document.getElementById("settingsBtn").click()`);
+    const again = await settingsShown(session);
+    const back = await again.eval(`({ welcome: !document.getElementById("welcome").hidden, app: !document.getElementById("app").hidden })`);
+    equal(back.welcome, false, "the button in the page brings the settings back — the settings, not the welcome");
+    equal(back.app, true, "with the settings form on show");
+    equal((await session.app.cmd("windows")).map(window => window.label).sort(), ["main", "settings"], "beside the main window");
+    await session.app.cmd("close_settings");
+    await sleep(400);
+    equal((await session.app.cmd("windows")).map(window => window.label), ["main"], "and closed again: the main window on its own");
     mark = await noPageErrors(session, mark);
   });
 
