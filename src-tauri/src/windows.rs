@@ -36,6 +36,51 @@ fn allowed(url: &Url) -> bool {
     is_app_origin(url) || is_service(url) || matches!(url.scheme(), "about" | "blob" | "data")
 }
 
+/// The scheme of the web UI's links to the shell. That page is served to the
+/// whole network, so it gets no bridge into the app; a navigation it starts is
+/// all it can do, and the two here are all that is answered. Anything else
+/// under the scheme is dropped — it never reaches the system's handler.
+pub const APP_SCHEME: &str = "instbyte";
+
+/// What a link of the web UI asks of the shell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PageRequest {
+    /// The settings window.
+    Settings,
+    /// The web UI again, in the default browser — for what a webview cannot do.
+    OpenInBrowser,
+}
+
+/// The request in a link such as `instbyte://settings`, or none.
+pub fn page_request(url: &Url) -> Option<PageRequest> {
+    if url.scheme() != APP_SCHEME {
+        return None;
+    }
+    match url.host_str() {
+        Some("settings") => Some(PageRequest::Settings),
+        Some("open-in-browser") => Some(PageRequest::OpenInBrowser),
+        _ => None,
+    }
+}
+
+/// Do what the page asked. Called from inside the webview's own delegates,
+/// where a panic would take the app down: the work runs behind `util::guard`.
+fn answer(app: &AppHandle, request: PageRequest) {
+    match request {
+        PageRequest::Settings => crate::util::guard("the settings request of the page", || open_settings(app, "")),
+        PageRequest::OpenInBrowser => crate::util::guard("the browser request of the page", || {
+            // This Mac's address, not the one on the network: only there is the
+            // page a secure context, and what needs a browser — a screen
+            // broadcast — needs one.
+            let Some(url) = server::local_url(app) else { return };
+            if crate::test_hook::open_in_browser(app, &url) {
+                return;
+            }
+            let _ = app.opener().open_url(url, None::<&str>);
+        }),
+    }
+}
+
 fn current_url(window: &WebviewWindow) -> Option<Url> {
     window.url().ok()
 }
@@ -47,7 +92,7 @@ pub fn create_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         return Ok(window);
     }
 
-    let opener = app.clone();
+    let shell = app.clone();
     let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Instbyte")
         .inner_size(1200.0, 800.0)
@@ -56,17 +101,33 @@ pub fn create_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .visible(false)
         // The web UI uploads by drag and drop — WKWebView has to see the drops itself.
         .disable_drag_drop_handler()
+        // Said to the page before it is read: it is in the app, where its links
+        // to the shell are answered. No other browser that is shown it is told.
+        .initialization_script("window.__INSTBYTE_DESKTOP__ = true;")
         .on_navigation(move |url| {
+            if let Some(request) = page_request(&url) {
+                answer(&shell, request);
+                return false;
+            }
+            if url.scheme() == APP_SCHEME {
+                return false;
+            }
             if allowed(url) {
                 return true;
             }
             // Anything else — a link somebody shared, a redirect — belongs in the browser.
-            let _ = opener.opener().open_url(url.to_string(), None::<&str>);
+            let _ = shell.opener().open_url(url.to_string(), None::<&str>);
             false
         })
         .on_new_window({
             let external = app.clone();
             move |url, _features| {
+                if url.scheme() == APP_SCHEME {
+                    if let Some(request) = page_request(&url) {
+                        answer(&external, request);
+                    }
+                    return NewWindowResponse::Deny;
+                }
                 if is_service(&url) {
                     // "Open in new tab" on a file: a webview has no tabs, so make it a download.
                     download(&external, &url);

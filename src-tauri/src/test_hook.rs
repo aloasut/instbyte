@@ -35,6 +35,11 @@ pub fn keep_in_front(_window: &WebviewWindow) {}
 #[cfg(not(debug_assertions))]
 pub fn start_app_link(_app: AppHandle) {}
 
+#[cfg(not(debug_assertions))]
+pub fn open_in_browser(_app: &AppHandle, _url: &str) -> bool {
+    false
+}
+
 #[cfg(debug_assertions)]
 pub use active::*;
 
@@ -54,7 +59,7 @@ mod active {
         io::{Read, Write},
         net::TcpStream,
         ptr,
-        sync::mpsc,
+        sync::{Mutex, mpsc},
         thread,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
@@ -64,6 +69,24 @@ mod active {
 
     /// What every page shown under the hook runs first.
     const BOOTSTRAP: &str = include_str!("../../desktop/test/bootstrap.js");
+
+    /// What the web UI asked the shell to open in a browser. Under the hook
+    /// the request is kept here for the round to read, and nothing is opened:
+    /// a browser tab on this desktop is not the test's to leave behind.
+    #[derive(Default)]
+    pub struct BrowserRequests(Mutex<Vec<String>>);
+
+    /// The page asked for itself in the default browser. True when the hook
+    /// took the request, false when the browser is really to be opened.
+    pub fn open_in_browser(app: &AppHandle, url: &str) -> bool {
+        let Some(state) = app.try_state::<BrowserRequests>() else {
+            return false;
+        };
+        if let Ok(mut urls) = state.0.lock() {
+            urls.push(url.to_string());
+        }
+        true
+    }
 
     fn controller() -> Option<String> {
         env::var(CONTROLLER_ENV).ok().filter(|value| value.starts_with("http://"))
@@ -148,6 +171,7 @@ mod active {
 
     /// Serve app-level commands from the controller until it shuts down.
     pub fn start_app_link(app: AppHandle) {
+        app.manage(BrowserRequests::default());
         let Some(address) = controller() else { return };
         thread::spawn(move || {
             loop {
@@ -203,6 +227,11 @@ mod active {
                 Ok(Value::Null)
             }
             "status" => serde_json::to_value(crate::server::status(app)).map_err(|err| err.to_string()),
+            // The addresses the web UI asked to have opened in a browser, in order.
+            "browser_requests" => Ok(app
+                .try_state::<BrowserRequests>()
+                .and_then(|state| state.0.lock().ok().map(|urls| json!(urls.clone())))
+                .unwrap_or_else(|| json!([]))),
             "windows" => on_main(app, |app| {
                 let application = NSApp(MainThreadMarker::new().expect("the event loop is the main thread"));
                 app.webview_windows()
