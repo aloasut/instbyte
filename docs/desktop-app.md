@@ -148,6 +148,8 @@ The rounds live in `desktop/test/`. Each one starts the app — or just its serv
 
 No round runs while another Instbyte is open: the script stops before the first round and says so. The app keeps to one instance, so a launch of the test's own would only reach that one — and its server is not a test's to touch. A round finds the servers it acts on as the children of the app it started itself, never by name.
 
+A crash report written while a round runs is named under that round, in `~/Library/Logs/DiagnosticReports`: an app that crashed shows as checks failing one after another, and the report says what happened.
+
 | Round | What it asks of it |
 |---|---|
 | `smoke` | The shell: first run, quit and reopen, a port that is taken, a server that crashes, files it cannot make sense of, start and stop in quick succession |

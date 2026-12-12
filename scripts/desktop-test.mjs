@@ -18,7 +18,7 @@
  * a test's to touch — so the script stops before the first round and says so.
  */
 
-import { instbyteInUse, killLeftovers, removeTempHomes, roundFailed, summary, tempHomes } from "../desktop/test/harness.mjs";
+import { crashReports, instbyteInUse, killLeftovers, removeTempHomes, roundFailed, summary, tempHomes } from "../desktop/test/harness.mjs";
 
 const wanted = process.argv.slice(2);
 const rounds = wanted.length ? wanted : ["smoke", "boundaries", "preview", "volume", "compose", "timeline", "lifecycle"];
@@ -36,6 +36,7 @@ if (inUse.length) {
 try {
   for (const name of rounds) {
     console.log(`\n── ${name} ──`);
+    const began = Date.now();
     const round = await import(`../desktop/test/${name}.mjs`);
     try {
       await round.run();
@@ -44,6 +45,17 @@ try {
       // the next one must not inherit what this one left running.
       roundFailed(`${name} — the round itself stopped`, error);
     } finally {
+      // An app that crashed shows as checks that failed after it, one after
+      // the other. The report says what happened; name it where it happened.
+      let reports = [];
+      try {
+        reports = crashReports(began);
+      } catch {
+        /* a look: never in the way of the cleanup below */
+      }
+      if (reports.length) {
+        console.log(`  (crash report${reports.length === 1 ? "" : "s"} written while the round ran, in ~/Library/Logs/DiagnosticReports: ${reports.join(", ")})`);
+      }
       const stopped = killLeftovers();
       if (stopped) console.log(`  (stopped ${stopped} app process${stopped === 1 ? "" : "es"} the round left behind)`);
     }
