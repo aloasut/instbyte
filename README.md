@@ -1,319 +1,185 @@
 <p align="center">
-  <img src="client/assets/logo.png" alt="Instbyte Logo" width="100">
+  <img src="src-tauri/icons/128x128@2x.png" alt="Instbyte" width="112" height="112">
 </p>
 
 <h1 align="center">Instbyte</h1>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/instbyte"><img src="https://img.shields.io/npm/v/instbyte?style=flat-square" alt="npm version"></a>
-  <a href="https://github.com/mohitgauniyal/instbyte/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mohitgauniyal/instbyte/ci.yml?branch=main&style=flat-square&label=build" alt="build status"></a>
-  <a href="https://www.npmjs.com/package/instbyte"><img src="https://img.shields.io/node/v/instbyte?style=flat-square" alt="node version"></a>
-  <a href="https://www.npmjs.com/package/instbyte"><img src="https://img.shields.io/npm/dm/instbyte?style=flat-square" alt="npm downloads"></a>
-  <a href="https://github.com/mohitgauniyal/instbyte"><img src="https://img.shields.io/github/languages/code-size/mohitgauniyal/instbyte?style=flat-square" alt="code size"></a>
-  <a href="https://github.com/mohitgauniyal/instbyte/commits/main"><img src="https://img.shields.io/github/last-commit/mohitgauniyal/instbyte?style=flat-square" alt="last commit"></a>
-  <a href="https://github.com/mohitgauniyal/instbyte/blob/main/LICENSE"><img src="https://img.shields.io/github/license/mohitgauniyal/instbyte?style=flat-square" alt="license"></a>
-  <a href="https://github.com/mohitgauniyal/instbyte/issues"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square" alt="PRs Welcome"></a>
+  <strong>A local app for sharing notes, files and your screen with every device on your network.</strong><br>
+  It runs on your Mac and keeps everything in a folder you choose.
 </p>
-
----
 
 <p align="center">
-  <img src="assets/instbyte-ad.png" width="900">
+  <img src="https://img.shields.io/badge/macOS-11%2B%20%C2%B7%20Apple%20Silicon-1d1d21?style=flat-square" alt="macOS 11 or later, Apple Silicon">
+  <img src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" alt="License: MIT">
 </p>
 
-```bash
-npx instbyte
-```
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-You're three feet from your teammate. *A quick share* still leaves your building before it reaches them.
+<img src="docs/screenshots/hero.webp" alt="The Instbyte app on a Mac. A timeline of days sits on the left; notes and files are listed as one-line rows; one note is unfolded and shows its Markdown.">
 
-Your chat app is for conversation. Your cloud storage is for files. Your email is for async.
+## It is a local app
 
-None of them are for *right now, on this network, gone tomorrow.*
+Instbyte is a Mac app you double-click. The server is part of the app and runs on your Mac, in the background. There is no account, and no cloud service in between.
 
-That's what **Instbyte** is for.
+- **Your data is a folder.** Notes, files and the index live in a directory you pick — `~/Documents/Instbyte` by default. Copy it to back it up, delete it to forget it: nothing is kept anywhere else. Every note is also written to disk as a Markdown file, next to the uploads.
+- **The main window is the whole app.** Type, paste or drop something and it is shared. Close the window and the server keeps running from the menu bar; `⌘Q` stops it.
+- **Other devices need only a browser.** Nothing to install, nothing to pair.
 
----
+## Any device on the network can join
 
-## Install & Run
+<img src="docs/screenshots/lan.webp" alt="The Instbyte window with the Join card open — a QR code and the address http://192.168.1.8:3000 — and, on a phone beside it, the same list.">
 
-**Requires Node.js 18 or higher.**
+On the same network, any device opens one address in its browser, or scans the code under **Join**.
 
-The fastest way — no installation needed:
-```bash
-npx instbyte
-```
+1. Open Instbyte on a Mac. The first time, macOS may ask whether it may reach the local network and accept incoming connections: choose **Allow**.
+2. On another device, scan the QR code or open the address shown — `http://192.168.1.8:3000`, for instance.
+3. Paste something. It appears on every open page at once.
 
-Or install globally and run from anywhere:
-```bash
-npm install -g instbyte
-instbyte
-```
-Data and config live in the directory you run the command from. To keep a permanent instance, always run from the same folder or use a process manager like pm2.
+Phones and tablets get a layout of their own and can be added to the home screen like an app. Devices do have to be able to reach each other: a guest network, or a router with client isolation turned on, keeps them apart.
 
-That's it. Open the displayed URL in any browser on the same network.
+## What you can do
 
-### macOS App
+- **One line each.** A note shows its first line, a file its name and size, so a long history stays scannable. A click unfolds the whole of it.
+- **A timeline of days.** Every day that has items, under its month. A click brings a whole day into the list; **Latest** goes back to the newest items. On a narrow screen the timeline is a drawer behind the clock icon.
+- **Read it in place.** Markdown, syntax-highlighted code, images, video, audio, PDFs and text files open in the page, with nothing to download first.
+- **Find it again.** Full-text search across all channels. Channels in any language, with optional titles. Pinned items survive *Clear channel* and automatic cleanup.
+- **Share from the terminal as well.** `instbyte send` and `instbyte watch` reach the app's server with `--server http://localhost:<port>`.
+- **Change your mind.** A deleted item can be brought back, and a note can be edited where it lies.
+- **Broadcast your screen**, live, to everyone who has the page open.
+- **See who is there.** How many devices are connected, and how many have read an item.
 
-Prefer a double-clickable app over a terminal? On Apple Silicon you can build one:
+<img src="docs/screenshots/day.webp" alt="A day opened from the timeline — Thursday, 10 December 2026, with twelve items — the first of them unfolded to show highlighted TypeScript code.">
+
+## Dark mode
+
+<img src="docs/screenshots/dark.webp" alt="The Instbyte window in dark mode, with the same list.">
+
+It follows the system. The button in the header sets it by hand.
+
+## Settings
+
+<img src="docs/screenshots/settings.webp" width="760" alt="The settings window, in Chinese: the server is running at http://192.168.1.8:3000 on port 3000, and the data directory is /Users/alex/Documents/Instbyte.">
+
+The settings window is in Chinese. The gear at the top right of the main window opens it, and so do **Instbyte → Settings…** and `⌘,`.
+
+| Tab | What it covers |
+|---|---|
+| 常规 · General | Server on or off, its address on the network, the port, the data directory, start at login, keep running after the window is closed |
+| 共享 · Sharing | An access passphrase, how long items are kept (24 hours by default; up to 30 days, or never), the maximum file size (2 GB) |
+| 外观 · Branding | Name, primary colour, logo |
+| 高级 · Advanced | The WebRTC ICE servers, and the config file as JSON |
+| 关于 · About | Versions |
+
+## Get the app
+
+### Build it
+
+You need a Mac with Apple Silicon, [Node.js](https://nodejs.org) 18 or later, Rust (`rustup`) and the Xcode Command Line Tools.
 
 ```bash
 npm ci
 npm run desktop:build
 ```
 
-Open the app, pick a folder, share — the main window is the same web UI, and data folder, port, password and branding are in **Settings**: the gear at the top right of the window, **Instbyte → Settings…**, or `⌘,`. Other devices connect over the LAN as usual. It lives in the menu bar: closing the window leaves the server running, **⌘Q** stops it. See the [Desktop App Guide](docs/desktop-app.md).
-
-### What's on disk
+The first build fetches a pinned Node runtime and compiles the shell. At the end it says where the app and the disk image are:
 
 ```
-instbyte-data/
-├── db.sqlite               index of every shared item
-├── .runtime.json           address of the running server (used by the CLI)
+…/bundle/macos/Instbyte.app
+…/bundle/dmg/Instbyte_<version>_aarch64.dmg
+```
+
+Drag `Instbyte.app` into `/Applications`. It is signed for the Mac that built it. On any other Mac, macOS asks for it to be allowed once, under *System Settings → Privacy & Security* — sign and notarize the app first to spare people that.
+
+### First run
+
+<img src="docs/screenshots/welcome.webp" width="520" alt="The first-run window, in Chinese: a welcome, the data directory /Users/alex/Documents/Instbyte, port 3000, and a button that says Start sharing.">
+
+1. Open **Instbyte** and choose a folder for your data and a port. If the port is taken, the next free one is used and remembered.
+2. Click **开始共享**.
+3. From then on, opening the app starts the server and goes straight to the main window.
+
+### Without the app
+
+The same server runs on any machine with Node.js 18 or later:
+
+```bash
+npx instbyte
+```
+
+Data and settings live in the folder you run it from. For a passphrase, retention, branding, Docker and reverse proxies, see the [Deployment Guide](docs/deployment.md) and the [upstream README](https://github.com/mohitgauniyal/instbyte#configuration).
+
+## Where the data lives
+
+```
+~/Documents/Instbyte/
+├── db.sqlite               index of every item
+├── instbyte.config.json    sharing settings
+├── .runtime.json           address of the running server
 └── uploads/
     └── 2026/12/
-        ├── 1765432101234-a1b2c3-report.pdf        uploaded file
-        └── instbyte-20261211-101500-42-notes.md   text item, with a metadata header
+        ├── 1765432101234-a1b2c3-report.pdf        an uploaded file
+        └── instbyte-20261211-101500-42-notes.md   a note, with a header
 ```
 
-Uploads are filed by year and month. Every text item is also written to disk as a Markdown file — a header (id, channel, uploader, title, pinned, timestamps) followed by the content — and each edit, move, pin or delete in the UI is mirrored there. SQLite stays the source of truth for reading; at startup the folder is brought in line with it. Files in `uploads/` that Instbyte did not write are never touched.
+Files are filed by year and month. Files in `uploads/` that Instbyte did not write are never touched.
 
----
-
-## How It Works
-
-One person runs the server — everyone else on the same WiFi opens the URL in their browser. No accounts, no setup on client devices.
+## How it works
 
 ```
-[Your Machine] — runs: npx instbyte
-                        ↓
-               http://192.168.x.x:3000
-                        ↓
-   [Phone] [Laptop] [Tablet] — open URL in browser
+Instbyte.app
+├── Tauri shell (Rust)      the windows, the menu bar, the settings; starts and watches the server
+├── Node runtime            bundled, so there is nothing to install
+└── server/ + client/       the same code as `npx instbyte`
 ```
 
-**Sharing is instant:**
-- Type or paste text → hit Enter (Shift + Enter starts a new line; the box grows with the text) (a paste too long for a note — over 100 KB — is shared as a text file instead)
-- Paste anywhere on the page → auto-sends text or uploads images directly
-- Drag a file anywhere onto the page → uploads
-- Click a row → the whole note unfolds; a click anywhere else folds it
-- Copy a note → its Copy button, a click on the unfolded note, or `Ctrl/Cmd + C` with nothing selected
-- Click a file's row → the picture shows, and its name is a link that opens or downloads it
-- Timeline on the left → every day that has items; click one to see that whole day
-
-Everything syncs in real time across all connected devices. Content auto-deletes after 24 hours.
-
----
-
-## For Teams
-
-### Quick Setup (No Config)
-Run `npx instbyte` on the machine that will act as the server. Share the displayed network URL with your team. Done.
-
-### With Config File
-For teams who want auth, custom retention, or branding — create `instbyte.config.json` in the directory where you run the command:
-
-```json
-{
-  "server": {
-    "port": 3000
-  },
-  "auth": {
-    "passphrase": "yourteampassword"
-  },
-  "storage": {
-    "maxFileSize": "2GB",
-    "retention": "24h"
-  },
-  "branding": {
-    "appName": "Team Hub",
-    "primaryColor": "#7c3aed",
-    "logoPath": "./logo.png"
-  }
-}
-```
-
-Then run `npx instbyte` in the same directory. The config is picked up automatically.
-
-For persistent deployment options including pm2, systemd, and Docker, see the [Deployment Guide](docs/deployment.md).
-
----
-
-## Docker
-
-For Docker setup, persistent data, and config file mounting, see [Deployment Guide](docs/deployment.md).
-
----
-
-## Reverse Proxy
-
-For Nginx, Caddy, and HTTPS setup, see [Deployment Guide](docs/deployment.md).
-
----
-
-## Configuration
-
-Instbyte works out of the box with zero configuration. All options are optional — only include what you want to override.
-
-| Key | Default | Description |
-|---|---|---|
-| `server.port` | `3000` | Port to run on. Overridden by `PORT` env var if set |
-| `auth.passphrase` | `""` | Shared passphrase for access. Empty = no auth |
-| `storage.maxFileSize` | `"2GB"` | Max upload size. Accepts `KB`, `MB`, `GB` |
-| `storage.retention` | `"24h"` | How long before items auto-delete. Accepts `h`, `d`, or `"never"` to disable cleanup entirely |
-| `branding.appName` | `"Instbyte"` | App name in header and browser tab |
-| `branding.primaryColor` | `"#111827"` | Primary brand color in hex. Full palette auto-derived |
-| `branding.logoPath` | — | Path to your logo file relative to where you run the command |
-| `branding.faviconPath` | — | Path to custom favicon. Auto-generated from logo if omitted |
-| `broadcast.iceServers` | Google STUN | WebRTC ICE servers for screen broadcast. Array of `{ urls, username?, credential? }`. Add TURN entries for cross-subnet/VPS; set to `[]` for air-gapped LANs |
-
----
-
-## Branding
-
-Instbyte can be fully white-labelled — no code changes required. Set a name, a color, and a logo and the entire UI updates automatically including the login page, favicon, buttons, and active states.
-
-```json
-{
-  "branding": {
-    "appName": "Team Hub",
-    "primaryColor": "#7c3aed",
-    "logoPath": "./my-logo.png"
-  }
-}
-```
-
-The difference between *a tool you use* and *a tool you own.*
-
----
-
-## Features
-
-**Real-time sync** — every action is instantly reflected across all connected devices via WebSockets.
-
-**Channels** — organise shared content into named channels, in any language (`设计稿`, `Проект`). Create, rename, pin, clear, and delete channels on the fly. Clearing removes all items at once while keeping pinned ones; pinned channels are also protected from accidental deletion.
-
-**Rich content** — markdown rendering (raw HTML in a note is sanitised), syntax highlighting for code, inline image preview, video and audio playback, PDF preview, and text file viewing — all without downloading.
-
-**Timeline** — beside the list, one entry per day that has items, under its month, newest first, with how much each holds. An entry brings its whole day into the list; **Latest** goes back to the live list. While the list is scrolled, the day on top of the window is the one marked, and the timeline follows along. A month folds away on a press. On a narrow screen the timeline is a drawer behind the clock icon in the header.
-
-**One-line rows** — every item is one line in the list — the first line of a note, a file's name and size — so a long history stays scannable. A click unfolds the whole of it: line breaks kept, markdown rendered, a file's preview opened. One row is open at a time. The whole of a note is laid out only once it is unfolded, which is what keeps a long list quick.
-
-**Search** — full-text search across all channels. It shows the newest 100 matches and says so when there were more, so a short query in a long-lived channel never freezes the page.
-
-**Smart port handling** — if port 3000 is busy, Instbyte finds the next available port automatically.
-
-**Short-lived by design** — content auto-deletes after 24 hours by default. Configure retention per your needs, or disable cleanup entirely.
-
-**QR join** — the **Join** button holds a card with what another device needs: the server's address on the network, to open or to copy, and a QR code so phones can join without typing it.
-
-**Dark mode** — follows system preference automatically. Override with the toggle in the header.
-
-**Undo delete** — recover accidentally removed items instantly before they’re gone.
-
-**New drop alerts** — get a notification sound when something is added in your current channel and visual indicators for activity in others.
-
-**Presence awareness** — see how many people are currently connected in real time.
-
-**Live broadcast** — share your screen in real time with everyone on the network. Viewers join instantly from their browser, no plugins or installs needed. Built on WebRTC for smooth, low-latency video. Includes mic audio, viewer mute/unmute, raise hand, and screen capture to channel.
-
-**Read receipts** — see how many devices have viewed each shared item. Updates live as teammates open the page.
-
-**Item management** — add optional titles to label any item for future reference. Edit text items inline without deleting and re-pasting. Pinned items are protected from both manual deletion and auto-cleanup.
-
-**Mobile ready** — install as a PWA directly from your browser. Add to Home Screen on iOS or Android for a native app feel without the App Store.
-
-**Security hardened** — rate limiting on all write endpoints, magic number file validation, filename sanitisation, and forced download for executable file types.
-
-**CLI companion** — `instbyte send`, `instbyte watch`, and `instbyte status` let you push files, pipe command output, sync clipboard, and check server health without opening a browser. Auto-discovers the running server from your working directory.
-
----
-
-## Broadcasting
-
-One person shares their screen — everyone else on the network watches live in their browser. No plugins, no accounts, no external services. Built on WebRTC.
-
-**Broadcast** says what it will do before anything is shared — your screen, live, to everyone who has this page open — and only then asks the browser which screen or window to share. While it runs, the others see a bar at the top of the page with a **Join** button, and your button becomes **Stop**.
-
-Viewers can save the current frame to a channel, raise a hand to notify the broadcaster, and toggle audio from the panel.
-
-In the desktop app the window cannot share a screen, so Broadcast offers to open the page in your default browser — where it works.
-
-For HTTPS setup and advanced network configuration, see the [Deployment Guide](docs/deployment.md#broadcasting).
-
----
-
-## Keyboard Shortcuts
+The main window shows the web UI from `http://localhost:<port>`. Every other device gets that same page over the network:
 
 ```
+        +------------------------------+
+        |  Mac                         |
+        |  Instbyte.app - server :3000 |
+        +---------------+--------------+
+                        |   your network
+        +---------------+----------------+
+        |               |                |
+     phone           laptop           tablet
+    browser         browser          browser
+```
+
+## Keyboard shortcuts
+
 | Key | Action |
 |---|---|
-| `Enter` | Send message |
-| `Shift + Enter` | New line in the message box |
-| `/` | Focus search (outside text fields) |
-| `Enter` / `Space` on a row | Unfold it, or fold it |
+| `Enter` | Send. `Shift + Enter` starts a new line |
+| `Ctrl/Cmd + Enter` | Send |
+| `Ctrl/Cmd + K` | Jump to the input |
+| `/` | Search, outside text fields |
+| `Enter` or `Space` on a row | Unfold it, or fold it |
 | `Ctrl/Cmd + C` | Copy the unfolded note, when nothing is selected |
-| `Escape` | Fold the open row, close previews, menus, dialogs, or blur input |
-| `Ctrl/Cmd + Enter` | Send message |
-| `Ctrl/Cmd + K` | Jump to message input |
-| `Tab` | Cycle channels |
+| `Tab` | Next channel |
+| `Esc` | Fold the open row; close a preview, a menu or a dialog |
 
----
+## Good to know
 
-## Manual / Self-hosted from Source
+- **It is plain HTTP, for a network you trust.** Notes and files go only between your Mac and the devices that connect to it. To reach it from outside, put it behind a reverse proxy — see the [Deployment Guide](docs/deployment.md#reverse-proxy).
+- **Broadcast opens your browser.** The app's own window cannot capture a screen, so **Broadcast** opens the page at `http://localhost:<port>` in your default browser, where it can. Everyone else watches from their browser.
+- **Broadcast uses a public STUN server** by default, to find its way across subnets. On a network with no way out, set the ICE servers to `[]` under 高级.
+- **Built and tested on macOS 26 with Apple Silicon.** The bundle declares macOS 11 or later. Intel needs an `x86_64` build of the bundled server.
+- **The page has no bridge into the app.** It is served to every device on the network, so it is given none: what it can do is follow a link such as `instbyte://settings`, which the app answers and never navigates to.
 
-```bash
-git clone https://github.com/mohitgauniyal/instbyte
-cd instbyte
-npm install
-node bin/instbyte.js
-```
-
----
-
-## Use Cases
-
-- Moving content between your phone and laptop, or just any device over WiFi
-- Sharing API payloads, logs, or screenshots during a sprint
-- A lightweight team clipboard during standups or pair sessions
-- Home lab file sharing without setting up NAS or cloud sync
-- Piping build logs or stack traces from CI or terminal directly into a shared channel
-- Sharing sensitive credentials or config files over LAN without leaving a cloud trail
-- Live screen sharing during standups, design reviews, or debugging sessions — no Zoom link needed
-
----
-
-## CLI & Terminal Usage
-
-Send files, pipe command output, watch channels, and check server status from your terminal — no browser needed.
+## Development
 
 ```bash
-instbyte send ./build.zip --channel assets
-instbyte send "http://staging.myapp.com"
-git log --oneline -20 | instbyte send
-instbyte watch --channel projects
-instbyte status
+npm run desktop:dev      # the app, rebuilt as you edit
+npm run desktop:test     # rounds that drive the real app windows
+npm test                 # the server
 ```
 
-See the [Terminal Usage Guide](docs/terminal-usage.md) for the full CLI reference, CI/CD setup, and raw curl fallback.
+How the shell is put together, how it is tested and what it cannot do is in the [Desktop App Guide](docs/desktop-app.md). The terminal side is in [Terminal Usage](docs/terminal-usage.md).
 
----
+## Credits
 
-## Versioning
-
-Instbyte follows [Semantic Versioning](https://semver.org). See [Releases](https://github.com/mohitgauniyal/instbyte/releases) for full changelog.
-
----
-
-## Contributing
-
-Instbyte is intentionally lightweight and LAN-first. If you want to extend it — CLI tools, themes, integrations — open an issue or submit a pull request.
-
-The codebase has a full test suite (214 tests across unit and integration). Run `npm test` before submitting anything. Issues tagged **good first issue** are a good starting point.
-
----
-
-## License
-
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
-
+A fork of [Instbyte](https://github.com/mohitgauniyal/instbyte) by Mohit Gauniyal, with the macOS app on top. MIT — see [LICENSE](LICENSE).
