@@ -4,14 +4,17 @@
  * The pure helpers in server/storage.js — nothing here talks to the database.
  *   monthBucket          YYYY/MM bucketing in local time
  *   uploadBasename       stored names: prefix, sanitising, byte limits
+ *   staged files         .tmp: waiting, found, moved, taken back, swept
+ *   newUploadPath        a stored name nothing there has: no file over another
  *   textMirrorSlug       file-name label for text mirrors
  *   resolveStoredPath    the uploads dir is a hard boundary
  *   isManagedName        which files cleanup is allowed to touch
  *   renderTextDocument   the .md header survives quotes and newlines
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest'
 import os from 'os'
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { createRequire } from 'module'
@@ -301,6 +304,215 @@ describe('renderTextDocument', () => {
       ...item, content: '---\ntitle: not ours\n---\n\nbody'
     }))
     expect(body).toBe('---\ntitle: not ours\n---\n\nbody')
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Staged files
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('staged files', () => {
+  // Worked out when a test runs: the suite's folder exists only by then.
+  const stageDir = () => path.join(tmpDir, '.tmp')
+  const id = '0123456789abcdef0123'
+  const other = 'fedcba9876543210fedc'
+  const write = (name, content = 'waiting') => {
+    fs.mkdirSync(stageDir(), { recursive: true })
+    const file = path.join(stageDir(), name)
+    fs.writeFileSync(file, content)
+    return file
+  }
+
+  // What a test moved on into the uploads dir, to take back after it.
+  let promoted = []
+
+  afterEach(() => {
+    fs.rmSync(stageDir(), { recursive: true, force: true })
+    for (const file of promoted) {
+      fs.rmSync(path.join(process.env.INSTBYTE_UPLOADS, ...file.file_path.split('/')), { force: true })
+    }
+    promoted = []
+  })
+
+  it('waits under its id and the name it was shared under', () => {
+    expect(storage.stagedBasename(id, 'notes.txt')).toBe(id + '-notes.txt')
+    expect(storage.stagedName(id + '-项目 文档.txt')).toBe('项目 文档.txt')
+    expect(storage.newStageId()).toMatch(storage.STAGED_ID_RE)
+  })
+
+  it('is found by its id, with its name and size — and is not there for any other', () => {
+    write(storage.stagedBasename(id, 'notes.txt'), 'the notes')
+
+    expect(storage.findStaged(id)).toMatchObject({ name: 'notes.txt', size: 9 })
+    expect(storage.findStaged(other)).toBeNull()
+    expect(storage.findStaged('../outside')).toBeNull()
+    expect(storage.findStaged(id + '0')).toBeNull()
+    expect(fs.readFileSync(outside, 'utf8')).toBe('do not touch')
+  })
+
+  it('moves into the month folder under a stored name, and leaves .tmp', () => {
+    const waiting = write(storage.stagedBasename(id, 'notes.txt'), 'the notes')
+
+    const moved = storage.promoteStaged(id)
+    promoted.push(moved)
+
+    expect(moved.filename).toMatch(/^\d{13}-[0-9a-f]{6}-notes\.txt$/)
+    expect(moved.file_path).toBe(storage.monthBucket(Date.now()) + '/' + moved.filename)
+    expect(moved.size).toBe(9)
+    expect(fs.readFileSync(path.join(process.env.INSTBYTE_UPLOADS, ...moved.file_path.split('/')), 'utf8')).toBe('the notes')
+    expect(fs.existsSync(waiting)).toBe(false)
+    expect(storage.promoteStaged(id)).toBeNull() // it does not move twice
+  })
+
+  it('a long name is cut to fit its id, and keeps its extension as a stored name', () => {
+    const waiting = storage.stagedBasename(id, '长'.repeat(300) + '.txt')
+    expect(Buffer.byteLength(waiting)).toBeLessThanOrEqual(240)
+
+    write(waiting)
+    const moved = storage.promoteStaged(id)
+    promoted.push(moved)
+
+    expect(moved.filename).toMatch(/^\d{13}-[0-9a-f]{6}-长+\.txt$/)
+    expect(Buffer.byteLength(moved.filename)).toBeLessThanOrEqual(240)
+    // The name shown while it waited is the name it is shared under.
+    expect(storage.stagedName(waiting)).toBe(storage.sharedName(moved.filename))
+  })
+
+  it('crosses to another disk when it has to: copied over, then dropped from where it waited', () => {
+    const waiting = write(storage.stagedBasename(id, 'notes.txt'), 'the notes')
+    const rename = vi.spyOn(fs, 'renameSync')
+    rename.mockImplementationOnce(() => { throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' }) })
+
+    const moved = storage.promoteStaged(id)
+    rename.mockRestore()
+
+    expect(moved.filename).toMatch(/^\d{13}-[0-9a-f]{6}-notes\.txt$/)
+    expect(fs.readFileSync(path.join(process.env.INSTBYTE_UPLOADS, ...moved.file_path.split('/')), 'utf8')).toBe('the notes')
+    expect(fs.existsSync(waiting)).toBe(false)
+    promoted.push(moved)
+  })
+
+  it('is taken back', () => {
+    write(storage.stagedBasename(id, 'notes.txt'))
+    expect(storage.discardStaged(id)).toBe(true)
+    expect(fs.readdirSync(stageDir())).toEqual([])
+    expect(storage.discardStaged(id)).toBe(false)
+  })
+
+  it('what was never sent goes with time; what was pasted just now stays', () => {
+    const stale = write(storage.stagedBasename(id, 'stale.txt'))
+    const fresh = write(storage.stagedBasename(other, 'fresh.txt'))
+    const longAgo = new Date(Date.now() - 48 * 3600 * 1000)
+    fs.utimesSync(stale, longAgo, longAgo)
+
+    expect(storage.purgeStaged(Date.now() - 24 * 3600 * 1000)).toBe(1)
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
+    expect(fs.existsSync(outside)).toBe(true)
+  })
+
+  it('sweeps nothing when nothing was ever staged', () => {
+    expect(storage.purgeStaged(Date.now())).toBe(0)
+    expect(fs.existsSync(stageDir())).toBe(false)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// sharedName
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('sharedName', () => {
+  it('is a stored name without the prefix that keeps stored names apart', () => {
+    expect(storage.sharedName('1766000000000-a1b2c3-notes.txt')).toBe('notes.txt')
+    expect(storage.sharedName('1766000000000-notes.txt')).toBe('notes.txt')
+    expect(storage.sharedName('')).toBe('file')
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// renderTextDocument — with the files of its entry
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('renderTextDocument with the files of its entry', () => {
+  const item = {
+    id: 42,
+    type: 'text',
+    channel: 'general',
+    uploader: 'Alice',
+    title: '',
+    pinned: 0,
+    created_at: Date.UTC(2026, 11, 11, 7, 30, 45),
+    edited_at: null,
+    content: 'Look at these:',
+    file_path: '2026/12/instbyte-20261211-073045-42-look.md'
+  }
+  const file = (filename, file_path) => ({ type: 'file', filename, file_path })
+  const shot = file('1766000000000-a1b2c3-shot.png', '2026/12/1766000000000-a1b2c3-shot.png')
+  const notes = file('1766000000000-d4e5f6-meeting notes.txt', '2026/12/1766000000000-d4e5f6-meeting notes.txt')
+
+  it('is the text, then a block for each file: pictures shown, the rest linked by name', () => {
+    const { header, body } = readDocument(storage.renderTextDocument(item, [shot, notes]))
+
+    expect(header.type).toBe('text')
+    expect(body).toBe('Look at these:\n\n'
+      + '![shot.png](./1766000000000-a1b2c3-shot.png)\n\n'
+      + '[meeting notes.txt](./1766000000000-d4e5f6-meeting%20notes.txt)\n')
+  })
+
+  it('links to where the document lies, or will lie', () => {
+    // No mirror yet: it will be written beside the files.
+    const unborn = readDocument(storage.renderTextDocument({ ...item, file_path: null }, [notes]))
+    expect(unborn.body).toContain('](./1766000000000-d4e5f6-meeting%20notes.txt)')
+    // A file from before monthly folders sits two folders up.
+    const flat = readDocument(storage.renderTextDocument(item, [file('1766000000000-old.txt', '1766000000000-old.txt')]))
+    expect(flat.body).toContain('](../../1766000000000-old.txt)')
+  })
+
+  it('keeps brackets in a name from ending the link', () => {
+    const { body } = readDocument(storage.renderTextDocument(item, [file('1766000000000-a1b2c3-[a] b (c).txt', '2026/12/x.txt')]))
+    expect(body).toContain('[\\[a\\] b (c).txt](./x.txt)')
+  })
+
+  it('ends the text where its own last line ends, and the document with one newline', () => {
+    const doc = storage.renderTextDocument({ ...item, content: 'kept\n\n' }, [shot])
+    expect(readDocument(doc).body).toBe('kept\n\n![shot.png](./1766000000000-a1b2c3-shot.png)\n')
+    expect(doc.endsWith('\n')).toBe(true)
+  })
+
+  it('is the note alone when no file came with it', () => {
+    expect(storage.renderTextDocument(item, [])).toBe(storage.renderTextDocument(item))
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// newUploadPath
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('newUploadPath', () => {
+  it('is the month folder of now, under a stored name nothing there has', () => {
+    const target = storage.newUploadPath('notes.txt')
+
+    expect(path.dirname(target)).toBe(path.join(process.env.INSTBYTE_UPLOADS, ...storage.monthBucket(Date.now()).split('/')))
+    expect(path.basename(target)).toMatch(/^\d{13}-[0-9a-f]{6}-notes\.txt$/)
+  })
+
+  it('steps aside when the dice hand out a name that is taken — a file is never written over another', () => {
+    const fixed = Buffer.from('abcdef', 'hex')
+    const spy = vi.spyOn(crypto, 'randomBytes')
+
+    spy.mockImplementationOnce(() => fixed)
+    const taken = storage.newUploadPath('notes.txt')
+    fs.mkdirSync(path.dirname(taken), { recursive: true })
+    fs.writeFileSync(taken, 'the first one')
+
+    spy.mockImplementationOnce(() => fixed) // the same draw again
+    const next = storage.newUploadPath('notes.txt')
+    spy.mockRestore()
+
+    expect(path.dirname(next)).toBe(path.dirname(taken))
+    expect(next).not.toBe(taken)
+    expect(fs.readFileSync(taken, 'utf8')).toBe('the first one')
+    fs.rmSync(path.dirname(path.dirname(taken)), { recursive: true, force: true })
   })
 })
 

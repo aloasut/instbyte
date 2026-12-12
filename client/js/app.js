@@ -939,7 +939,7 @@ document.getElementById("items").addEventListener("click", e => {
 
     // A link or a button inside the item does its own thing; the click is not
     // also an unfold or a copy.
-    if (e.target.closest("a, button, input, textarea")) return;
+    if (e.target.closest("a, button, input, textarea, .file-block")) return;
 
     const item = e.target.closest(".item");
     if (!item) return;
@@ -1211,7 +1211,7 @@ let rangeTruncated = false;
 // A search shows every channel, so no one day is on show while it is on.
 function showRange(data) {
     if (data) {
-        rangeShown = data.items.length;
+        rangeShown = entriesOf(data.items).length;
         rangeTruncated = !!data.truncated;
     }
     const bar = document.getElementById("rangeBar");
@@ -1475,7 +1475,7 @@ function buildItemContent(i) {
         const name = displayName(i);
         const url = fileUrl(i);
 
-        if (/\.(jpe?g|png|gif)$/i.test(name)) {
+        if (isPicture(name)) {
             content.appendChild(picture(url, name, true));
         }
 
@@ -1501,9 +1501,10 @@ function buildItemContent(i) {
     return content;
 }
 
-// The glyph that stands before a file in its row.
+// The glyph that stands for a file, by what kind it is.
 function fileIcon(name) {
-    return { video: "film", audio: "music", pdf: "book-open", text: "file-text" }[getPreviewType(name)] || "file";
+    if (/^(zip|rar|7z|tar|gz|tgz)$/.test(String(name).split(".").pop().toLowerCase())) return "file-archive";
+    return { image: "image", video: "film", audio: "music", pdf: "book-open", text: "file-text" }[getPreviewType(name)] || "file";
 }
 
 // The one line a folded item shows.
@@ -1523,16 +1524,104 @@ function setLine(item) {
     line.title = text;
 }
 
+// A file that is a picture, shown as one. Browsers draw these from a file
+// as it is; anything else is a line with its name.
+function isPicture(name) {
+    return /\.(jpe?g|png|gif)$/i.test(name);
+}
+
 // An item is one line until it is unfolded; the whole of it is made the first
 // time that happens — so a long list is a list of one-liners, not of a
-// hundred rendered notes.
+// hundred rendered notes. An entry unfolded is one document: the note, and
+// after it each file it was sent with — a picture shown, every file named.
 function fillBody(item) {
     const body = item.querySelector(".item-body");
     if (!body || body.dataset.filled) return body;
     body.dataset.filled = "true";
-    if (item._item) body.appendChild(buildItemContent(item._item));
+    if (item._item) {
+        const lead = item._item;
+        // A file that leads an entry with several is one of the lines below.
+        if (lead.type === "text" || !item._files.length) body.appendChild(buildItemContent(lead));
+        (lead.type === "file" && item._files.length ? [lead, ...item._files] : item._files)
+            .forEach(file => appendFileBlock(body, file));
+    }
     safeCreateIcons(body);
     return body;
+}
+
+// One file of an entry as its part of the document: the picture itself where
+// it is one, and under it a line with what kind it is, its name — the link
+// that opens it — its size, and, where there is something to read or play
+// inside, the button that shows it. The panel that button opens follows.
+function appendFileBlock(body, file) {
+    const name = displayName(file);
+    const url = fileUrl(file);
+    const kind = getPreviewType(name);
+
+    if (isPicture(name)) body.appendChild(picture(url, name, true));
+
+    const block = document.createElement("div");
+    block.className = "file-block";
+
+    const glyph = document.createElement("span");
+    glyph.className = "file-glyph";
+    glyph.appendChild(fileGlyph(name));
+    block.appendChild(glyph);
+
+    // The name goes in as text, never through the HTML parser.
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = name;
+    link.title = name;
+    block.appendChild(link);
+
+    const tag = sizeTagElement(Number(file.size));
+    if (tag) block.appendChild(tag);
+    body.appendChild(block);
+
+    // Something to read, watch or listen to — not a picture, which is on show above.
+    if (kind === "none" || kind === "image") return;
+
+    // A file name is not safe to splice into an inline onclick string: the
+    // button carries its target in data attributes.
+    const look = document.createElement("button");
+    look.className = "icon-btn";
+    look.id = "prevbtn-" + file.id;
+    look.dataset.previewId = file.id;
+    look.dataset.previewUrl = url;
+    look.title = "Preview";
+    look.innerHTML = '<i data-lucide="eye"></i>';
+    block.appendChild(look);
+
+    const panel = document.createElement("div");
+    panel.className = "preview-panel";
+    panel.id = "preview-" + file.id;
+    body.appendChild(panel);
+}
+
+// A small mark for each file the entry came with, on its folded row — a few,
+// then how many more. A file that leads the entry is the row's thumb already.
+function drawEntryFiles(item) {
+    const marks = item.querySelector(".entry-files");
+    if (!marks) return;
+
+    marks.replaceChildren();
+    const shown = item._files.slice(0, 6);
+    for (const file of shown) {
+        const glyph = document.createElement("i");
+        glyph.dataset.lucide = fileIcon(displayName(file));
+        marks.appendChild(glyph);
+    }
+    if (item._files.length > shown.length) {
+        const more = document.createElement("span");
+        more.className = "entry-more";
+        more.textContent = "+" + (item._files.length - shown.length);
+        marks.appendChild(more);
+    }
+    marks.hidden = !item._files.length;
+    marks.title = item._files.map(file => displayName(file)).join("\n");
 }
 
 // One item is unfolded at a time: unfolding one folds the others.
@@ -1542,8 +1631,9 @@ function expandItem(item) {
         item.classList.add("expanded");
         expandedId = Number(item.dataset.itemId);
         fillBody(item);
-        // A file that has a preview opens it as it unfolds.
-        const preview = item.querySelector("[data-preview-id]");
+        // A file that has a preview opens it as it unfolds — a file of its own.
+        // An entry with several lists them, and one is picked.
+        const preview = item._files.length ? null : item.querySelector("[data-preview-id]");
         if (preview && !preview.classList.contains("preview-active")) {
             togglePreview(Number(preview.dataset.previewId), preview.dataset.previewUrl);
         }
@@ -1558,11 +1648,11 @@ function collapseItem(item) {
     if (expandedId === Number(item.dataset.itemId)) expandedId = null;
 
     // …and a preview it opened with it.
-    const preview = item.querySelector("[data-preview-id].preview-active");
-    const panel = item.querySelector(".preview-panel.open");
-    if (preview) preview.classList.remove("preview-active");
-    if (panel) panel.classList.remove("open");
-    if (openPreviewId === Number(item.dataset.itemId)) openPreviewId = null;
+    // There can be one open per file of the entry.
+    const wasOpen = openPreviewId !== null && item.querySelector("#preview-" + openPreviewId);
+    item.querySelectorAll("[data-preview-id].preview-active").forEach(button => button.classList.remove("preview-active"));
+    item.querySelectorAll(".preview-panel.open").forEach(panel => panel.classList.remove("open"));
+    if (wasOpen || openPreviewId === Number(item.dataset.itemId)) openPreviewId = null;
 
     const left = item.querySelector(".left");
     if (left) left.title = "Click to expand";
@@ -1574,7 +1664,7 @@ function collapseItems(except) {
     });
 }
 
-function buildItemEl(i) {
+function buildItemEl(i, files = []) {
     const div = document.createElement("div");
     div.className = "item" + (i.pinned ? " pinned" : "");
     if (newItemIds.has(i.id) && !i.pinned) {
@@ -1588,13 +1678,18 @@ function buildItemEl(i) {
     div.dataset.day = dayKey(i.created_at);
     div.tabIndex = 0;
     div._item = i;
+    // The other rows of its entry: a note's files, or the files after the first.
+    div._files = files;
+    if (i.group_id) div.dataset.group = i.group_id;
     if (i.id === expandedId) div.classList.add("expanded");
 
     const isFile = i.type === "file";
     const url = isFile ? fileUrl(i) : "";
     const name = isFile ? displayName(i) : "";
     const kind = isFile ? getPreviewType(name) : "none";
-    const contextualBtn = isFile && kind !== "none" && kind !== "image"
+    // An entry with several files has a way to look inside each in its body
+    // instead; a lone file keeps its own here, by its other buttons.
+    const contextualBtn = isFile && kind !== "none" && kind !== "image" && !files.length
         ? `<button class="icon-btn" id="prevbtn-${i.id}"
            data-preview-id="${i.id}" data-preview-url="${escapeHtml(url)}"
            title="Preview"><i data-lucide="eye"></i></button>`
@@ -1607,6 +1702,7 @@ function buildItemEl(i) {
             <span class="item-thumb"></span>
             <span class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></span>
             <span class="item-line"></span>
+            <span class="entry-files" hidden></span>
             <div class="item-body"></div>
         </div>
         <div class="item-meta">
@@ -1657,6 +1753,7 @@ function buildItemEl(i) {
     div.querySelector(".when").textContent = shortWhen(i.created_at);
     div.querySelector(".uploader").textContent = String(i.uploader == null ? "" : i.uploader);
     setLine(div);
+    drawEntryFiles(div);
 
     if (isFile) {
         const thumb = div.querySelector(".item-thumb");
@@ -1843,16 +1940,28 @@ function editContent(id) {
         }, 150);
     });
 }
+// The rows the server sends, in entries. A note and the files it was sent
+// with are one entry, and the server keeps an entry's rows together, its
+// note first — so what comes back is, per entry, its first row and the rest.
+function entriesOf(rows) {
+    const entries = [];
+    for (const row of rows) {
+        const last = entries[entries.length - 1];
+        if (row.group_id && last && last.key === row.group_id && last.lead.channel === row.channel) last.files.push(row);
+        else entries.push({ key: row.group_id, lead: row, files: [] });
+    }
+    return entries;
+}
 function render(data) {
     const el = document.getElementById("items");
     el.innerHTML = "";
     if (!data.length) {
         // Nothing of what was unfolded is left to unfold.
         expandedId = null;
-        el.innerHTML = `<div class="empty-state">Nothing here yet — paste, type, or drop a file to share</div>`;
+        el.innerHTML = `<div class="empty-state">Nothing here yet — type or paste in the box above, then press Enter</div>`;
         return;
     }
-    data.forEach(i => el.appendChild(buildItemEl(i)));
+    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files));
     safeCreateIcons(el);
     // The row that was unfolded is not on this page any more.
     if (expandedId !== null && !el.querySelector(".item.expanded")) expandedId = null;
@@ -1860,7 +1969,7 @@ function render(data) {
 
 function renderMore(data) {
     const el = document.getElementById("items");
-    data.forEach(i => el.appendChild(buildItemEl(i)));
+    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files));
     safeCreateIcons(el);
 }
 
@@ -1911,7 +2020,7 @@ function renderGrouped(data, truncated = false) {
         heading.textContent = ch;
         section.appendChild(heading);
 
-        grouped[ch].forEach(i => section.appendChild(buildItemEl(i)));
+        for (const { lead, files } of entriesOf(grouped[ch])) section.appendChild(buildItemEl(lead, files));
         el.appendChild(section);
     });
     safeCreateIcons(el); // once after all sections appended, not inside the loop
@@ -1928,6 +2037,10 @@ function failureNotice(res, verb = "shared") {
     return `Not ${verb} — the server said no (${res.status}).`;
 }
 
+// A note's text, as the file it is shared as when it is too long to be a note.
+const noteFileName = () => "note-" + new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15) + ".txt";
+
+// Shared at once, without the box: what the page did before it had one.
 async function postText(text) {
     if (new Blob([text]).size > INLINE_TEXT_LIMIT) return shareAsFile(text);
 
@@ -1944,27 +2057,107 @@ async function postText(text) {
 }
 
 function shareAsFile(text) {
-    const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
     notice("Too long for a note — sharing it as a text file instead.");
-    return uploadFiles([new File([text], `note-${stamp}.txt`, { type: "text/plain" })], channel);
+    return uploadFiles([new File([text], noteFileName(), { type: "text/plain" })], channel);
 }
 
-async function sendText() {
-    const input = document.getElementById("msg");
-    const text = input.value.trim();
-    if (!text) return;
+// Send: what is in the box goes as one entry — the text, and the files
+// waiting with it. Nothing leaves while a file is still on its way up, an
+// entry being whole. A file that did not go up stays behind, said on its chip.
+async function sendText(asFile = false) {
+    if (sending) return;
+    if (draft.files.some(file => file.state === "uploading")) {
+        return notice("Still uploading — it can be sent in a moment.");
+    }
 
-    // Kept in the box when it did not go through, so nothing typed is lost.
-    if (await postText(text) && input.value.trim() === text) {
-        input.value = "";
+    const typed = composer.value;
+    const text = typed.trim();
+    const ready = draft.files.filter(file => file.state === "ready");
+    if (!text && !ready.length) return;
+
+    sending = true;
+    updateSend();
+    try {
+        // Too long for a note: the text goes up as a file with the rest.
+        if (text && (asFile || new Blob([text]).size > INLINE_TEXT_LIMIT)) {
+            if (!asFile) notice("Too long for a note — sharing it as a text file instead.");
+            composer.value = "";
+            fitComposer();
+            const taken = await stageFile(new File([text], noteFileName(), { type: "text/plain" }));
+            if (!(taken.status >= 200 && taken.status < 300 && taken.staged)) {
+                composer.value = typed; // still in the box: nothing typed is lost
+                fitComposer();
+                notice(failureNotice(taken.status ? { status: taken.status } : null, "sent"));
+                return;
+            }
+            draft.files.push({ ...taken.staged, state: "ready", progress: 0 });
+            renderDraft();
+            saveDraft();
+            sending = false;
+            return sendText();
+        }
+
+        // Out of the box at once, as a chat does — and back in if it did not go.
+        composer.value = "";
+        draft.files = draft.files.filter(file => file.state !== "ready");
+        renderDraft();
         fitComposer();
+        saveDraft();
+
+        const outcome = await publish(text, ready);
+
+        if (outcome === "too large") {
+            // The server's limit for a note is lower than this page assumed.
+            composer.value = typed;
+            draft.files.push(...ready);
+            renderDraft();
+            fitComposer();
+            sending = false;
+            return sendText(true);
+        }
+        if (!outcome.ok) {
+            // Kept in the box, so nothing typed or pasted is lost.
+            composer.value = composer.value ? typed + "\n\n" + composer.value : typed;
+            draft.files.push(...ready);
+            renderDraft();
+            fitComposer();
+            saveDraft();
+        } else if (outcome.missing.length) {
+            notice(outcome.missing.length === 1
+                ? "One file was no longer on the server, and was not sent."
+                : `${outcome.missing.length} files were no longer on the server, and were not sent.`);
+        }
+    } finally {
+        sending = false;
+        updateSend();
     }
 }
+
+// What Send sends, as one request. Resolves to { ok, missing } — `missing`
+// being the files the server no longer had, which were not sent — or to
+// "too large", when the text was past the server's limit for a note.
+async function publish(text, files) {
+    const res = await fetch("/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel, uploader, content: text, files: files.map(file => file.id) })
+    }).catch(() => null);
+
+    if (res && res.status === 413 && text) return "too large";
+    if (!res || !res.ok) {
+        notice(failureNotice(res, "sent"));
+        return { ok: false, missing: [] };
+    }
+    const data = await res.json().catch(() => null);
+    const missing = data && Array.isArray(data.missing) ? data.missing : [];
+    return { ok: true, missing };
+}
+
 const composer = document.getElementById("msg");
 
-// The box is as tall as what is in it — one line to begin with — up to half
-// the window; past that it scrolls. Measured afresh from the text every time,
-// so it shrinks again after sending.
+// The box is as tall as what is in it — three lines to begin with — up to
+// half the window; past that it scrolls. Measured afresh from the text every
+// time, so it shrinks again after sending.
 function fitComposer() {
     const limit = Math.round(window.innerHeight / 2);
     composer.style.height = "auto";
@@ -1973,9 +2166,14 @@ function fitComposer() {
     composer.style.overflowY = wanted > limit ? "auto" : "hidden";
 }
 
-composer.addEventListener("input", fitComposer);
+composer.addEventListener("input", () => {
+    fitComposer();
+    saveDraftSoon();
+    updateSend();
+});
 window.addEventListener("resize", fitComposer);
-
+// The last of what was typed is kept before the page goes.
+window.addEventListener("pagehide", saveDraft);
 function handleEnter(e) {
     // An input method owns the Enter that confirms what was typed.
     if (e.isComposing || e.keyCode === 229) return;
@@ -2062,9 +2260,13 @@ document.addEventListener("click", e => {
 
 const fileInput = document.getElementById("fileInput");
 
+// Picked for the box: they wait there with the rest until sent.
 fileInput.onchange = () => {
-    if (fileInput.files.length) uploadFiles(fileInput.files);
+    if (fileInput.files.length) addFiles(fileInput.files);
+    fileInput.value = ""; // the same file can be picked again
+    composer.focus({ preventScroll: true });
 };
+document.getElementById("attachBtn").onclick = () => fileInput.click();
 
 async function del(id, pinned) {
     // pinned items keep confirm dialog
@@ -2168,6 +2370,19 @@ socket.on("new-item", item => {
         const empty = container.querySelector(".empty-state");
         if (empty) empty.remove();
 
+        // A file of an entry already on the page joins it: the row is drawn
+        // again with the file in it. The day on show counts entries, so it
+        // does not grow.
+        if (item.group_id) {
+            const host = container.querySelector(`.item[data-group="${CSS.escape(item.group_id)}"]`);
+            if (host) {
+                const joined = buildItemEl(host._item, [...host._files, item]);
+                host.replaceWith(joined);
+                safeCreateIcons(joined);
+                return;
+            }
+        }
+
         if (!item.pinned) newItemIds.add(item.id);
 
         const el = buildItemEl(item);
@@ -2221,7 +2436,7 @@ socket.on("delete-item", id => {
     // show empty state if no items left
     const items = document.getElementById("items");
     if (items && !items.querySelector(".item")) {
-        items.innerHTML = `<div class="empty-state">Nothing here yet — paste, type, or drop a file to share</div>`;
+        items.innerHTML = `<div class="empty-state">Nothing here yet — type or paste in the box above, then press Enter</div>`;
     }
 });
 
@@ -2367,114 +2582,93 @@ async function runSearch(raw) {
     renderGrouped(data, res.headers.get("x-search-truncated") === "1");
     showRange();
 }
-document.addEventListener("paste", async e => {
+// A paste anywhere on the page goes into the box, as it does in a chat: the
+// files become chips, the text joins what is typed. A paste into another
+// field — the search, a title being edited, a dialog — is that field's own.
+document.addEventListener("paste", e => {
     const active = document.activeElement;
+    const inField = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
+    if (inField && active !== composer) return;
 
-    // A paste into a text field — the box, a title being edited, a dialog —
-    // goes into that field; it is not shared.
-    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    const data = e.clipboardData;
+    if (!data) return;
 
-    // check for image in clipboard first
-    const items = e.clipboardData.items;
-    for (const item of items) {
-        if (item.type.startsWith("image/")) {
-            const file = item.getAsFile();
-            if (!file) continue;
-
-            // give it a meaningful name with timestamp
-            const ext = item.type.split("/")[1] || "png";
-            const named = new File(
-                [file],
-                `pasted-${Date.now()}.${ext}`,
-                { type: item.type }
-            );
-            uploadFiles([named]);
-            return; // image found, don't fall through to text
-        }
+    const files = [];
+    for (const item of data.items) {
+        if (item.kind !== "file") continue;
+        const file = item.getAsFile();
+        if (!file) continue;
+        // A picture off a clipboard has no name worth keeping: it gets one.
+        files.push(/^image\./i.test(file.name) || !file.name
+            ? new File([file], `pasted-${Date.now()}.${item.type.split("/")[1] || "png"}`, { type: item.type || file.type })
+            : file);
     }
 
-    // no image — handle as text
-    const text = e.clipboardData.getData("text");
+    const text = data.getData("text/plain") || data.getData("text") || "";
+    // A file copied in Finder comes with its name as its text, and that is
+    // no note. Text goes with files only when what was copied was more than
+    // a file — a picture with its caption.
+    const takeText = !files.length || [...data.types].includes("text/html");
+
+    if (!files.length) {
+        // Into the box itself, plain text is the browser's own insertion.
+        if (active === composer || !takeText || !text) return;
+    } else {
+        // The browser would put a file's name into the box as text.
+        e.preventDefault();
+        composer.focus({ preventScroll: true });
+        addFiles(files);
+        if (!takeText) return;
+    }
     if (!text) return;
 
-    await postText(text);
+    e.preventDefault();
+    composer.focus({ preventScroll: true });
+    // At the cursor, as a paste goes in.
+    composer.setRangeText(text, composer.selectionStart, composer.selectionEnd, "end");
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function uploadFiles(files, overrideChannel) {
-    if (!files || !files.length) return;
+/* ── The box ────────────────────────────────────────────────────
+   What is typed and pasted waits in the box until it is sent, all of it as
+   one entry. A pasted file cannot wait in the browser — it may be a
+   gigabyte — so it goes to the server at once and waits there, in the data
+   directory's .tmp; the box holds only its id, a name and a size. What is in
+   the box outlives a reload: the text in this browser's storage, and the
+   chips with it — the files are still where they were put. */
 
-    const status = document.getElementById("uploadStatus");
-    const bar = document.getElementById("uploadBar");
-    const text = document.getElementById("uploadText");
+const DRAFT_KEY = "instbyte_draft";
+const draftFiles = document.getElementById("draftFiles");
+const sendBtn = document.getElementById("sendBtn");
 
-    const total = files.length;
-    const targetChannel = overrideChannel || channel; // capture at start, won't change if user switches
-    status.style.display = "block";
+// The files waiting in the box, each { name, size, state }:
+//   uploading  on its way to the server, the file itself still in hand
+//   ready      waiting on the server under `id`
+//   failed     not taken — `reason` says why; it can be tried again
+const draft = { files: [] };
+let sending = false;
+let draftTimer = null;
 
-    let shared = 0;
-    for (let i = 0; i < total; i++) {
-        const file = files[i];
-        bar.style.width = "0%";
-        text.innerText = total > 1
-            ? `Uploading ${i + 1} of ${total} · ${file.name}`
-            : `Uploading: ${file.name}`;
-
-        let outcome = await sendFile(file, targetChannel, bar);
-        if (outcome.status === 429) {
-            // The server takes 60 drops per 5 minutes from one address — a
-            // folder of photos is more than that. Wait for the window to
-            // open and try this file once more.
-            const wait = Math.min(outcome.retryAfter || 30, 300);
-            text.innerText = `Limit reached — continuing in ${wait}s · ${file.name}`;
-            await sleep((wait + 1) * 1000);
-            outcome = await sendFile(file, targetChannel, bar);
-        }
-
-        let pause = 0;
-        if (outcome.status >= 200 && outcome.status < 300) {
-            shared++;
-            if (navigator.vibrate) navigator.vibrate([50]);
-        } else if (outcome.status === 413) {
-            bar.style.width = "0%";
-            text.innerText = `⚠ ${file.name} is too large — skipped`;
-            pause = 1500;
-        } else {
-            bar.style.width = "0%";
-            const reason = outcome.error || (outcome.status ? `HTTP ${outcome.status}` : "no connection");
-            text.innerText = `⚠ ${file.name} was not accepted: ${reason}`;
-            pause = Math.min(1500 + reason.length * 60, 6000);
-        }
-        if (total > 1 && i < total - 1) await sleep(pause);
-    }
-
-    if (shared < total) await sleep(1500);
-    if (total > 1 && shared < total) notice(`${shared} of ${total} files shared`);
-    status.style.display = "none";
-    fileInput.value = "";
-    // socket new-item handles DOM update in real time — no reload needed
-}
-
-// One file over the wire. Resolves with the HTTP status (0 when the
-// connection failed), the server's reason when it said no, and the pause it
-// asks for when it is limiting.
-function sendFile(file, targetChannel, bar) {
+// One file over the wire, to wait on the server. `onProgress` hears what
+// share of it has gone; `onStart` gets the request, to be able to call it
+// off. Resolves with the HTTP status (0 when the connection failed), the
+// server's reason when it said no, the pause it asks for when it is
+// limiting, and — when it took the file — { id, name, size } as `staged`.
+function stageFile(file, onProgress = () => {}, onStart = () => {}) {
     return new Promise(resolve => {
         const form = new FormData();
         form.append("file", file);
-        form.append("channel", targetChannel);
-        form.append("uploader", uploader);
 
         const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/upload", true);
+        xhr.open("POST", "/stage", true);
 
         // Stall detection — if no progress for 30s, the connection is dead.
-        // We don't use xhr.timeout because that would kill legitimate large
-        // file uploads on slow LANs. Instead we track the last progress event
-        // and abort if nothing moves for 30 seconds.
+        // Not xhr.timeout: that would kill legitimate large file uploads on
+        // slow LANs. The last progress event is what is watched instead.
         const STALL_MS = 30_000;
         let stalled = false;
         let stallTimer = null;
@@ -2482,26 +2676,30 @@ function sendFile(file, targetChannel, bar) {
             clearTimeout(stallTimer);
             resolve(result);
         };
-
-        function resetStallTimer() {
+        const resetStallTimer = () => {
             clearTimeout(stallTimer);
             stallTimer = setTimeout(() => {
                 stalled = true;
                 xhr.abort();
             }, STALL_MS);
-        }
+        };
 
         xhr.upload.onprogress = e => {
-            if (e.lengthComputable) {
-                bar.style.width = Math.round((e.loaded / e.total) * 100) + "%";
-            }
+            if (e.lengthComputable) onProgress(e.loaded / e.total);
             resetStallTimer(); // data is moving, push the timer out
         };
 
         xhr.onload = () => {
+            let staged = null;
             let error = "";
-            try { error = String(JSON.parse(xhr.responseText).error || ""); } catch (e) { /* not JSON */ }
-            settle({ status: xhr.status, error, retryAfter: Number(xhr.getResponseHeader("Retry-After")) });
+            try {
+                const body = JSON.parse(xhr.responseText);
+                error = String(body.error || "");
+                if (typeof body.id === "string") {
+                    staged = { id: body.id, name: String(body.name || file.name), size: Number(body.size) || file.size };
+                }
+            } catch (e) { /* not JSON */ }
+            settle({ status: xhr.status, error, retryAfter: Number(xhr.getResponseHeader("Retry-After")), staged });
         };
 
         xhr.onerror = () => settle({ status: 0, error: "" });
@@ -2509,8 +2707,226 @@ function sendFile(file, targetChannel, bar) {
 
         resetStallTimer(); // start timer — covers stall before first progress
         xhr.send(form);
+        onStart(xhr);
     });
 }
+
+// What was in the box when the page last went away, put back.
+function readDraft() {
+    let saved;
+    try {
+        saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+    } catch (e) {
+        return; // no draft anyone wrote: an empty box
+    }
+    if (!saved || typeof saved !== "object") return;
+
+    if (typeof saved.text === "string") composer.value = saved.text;
+    draft.files = (Array.isArray(saved.files) ? saved.files : [])
+        .filter(file => file && typeof file.id === "string" && typeof file.name === "string")
+        .map(file => ({ id: file.id, name: file.name, size: Number(file.size) || 0, state: "ready", progress: 0 }));
+}
+
+// Only what is already waiting on the server can be found again after a
+// reload; a file still on its way, or one that was not taken, is this page's
+// alone.
+function saveDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    const kept = {
+        text: composer.value,
+        files: draft.files
+            .filter(file => file.state === "ready")
+            .map(({ id, name, size }) => ({ id, name, size })),
+    };
+    try {
+        if (!kept.text && !kept.files.length) localStorage.removeItem(DRAFT_KEY);
+        else localStorage.setItem(DRAFT_KEY, JSON.stringify(kept));
+    } catch (e) { /* storage full or closed: the box still works until the page goes */ }
+}
+
+const saveDraftSoon = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 300);
+};
+
+// The chips, one per file, each saying how far along its file is.
+function renderDraft() {
+    draftFiles.replaceChildren();
+
+    draft.files.forEach((file, index) => {
+        const chip = document.createElement("span");
+        chip.className = "chip " + file.state;
+        chip.title = file.state === "failed"
+            ? `${file.name} was not uploaded — ${file.reason}. Press it to try again.`
+            : file.name;
+        if (file.state === "failed") chip.onclick = () => retryFile(index);
+
+        const glyph = document.createElement("i");
+        glyph.dataset.lucide = fileIcon(file.name);
+        const name = document.createElement("span");
+        name.className = "chip-name";
+        name.textContent = file.name;
+        const state = document.createElement("span");
+        state.className = "chip-size";
+        chip.append(glyph, name, state);
+
+        const remove = document.createElement("button");
+        remove.className = "chip-x";
+        remove.type = "button";
+        remove.title = "Remove";
+        remove.innerHTML = '<i data-lucide="x"></i>';
+        remove.onclick = () => removeFile(index);
+        chip.appendChild(remove);
+
+        draftFiles.appendChild(chip);
+        showProgress(index);
+    });
+
+    draftFiles.classList.toggle("has-files", draft.files.length > 0);
+    safeCreateIcons(draftFiles);
+    updateSend();
+}
+
+// What the chip of a file says about how far its file is.
+function showProgress(index) {
+    const file = draft.files[index];
+    const chip = draftFiles.children[index];
+    if (!file || !chip) return;
+
+    const label = chip.querySelector(".chip-size");
+    if (file.state === "uploading") {
+        const percent = Math.round(file.progress * 100);
+        chip.style.setProperty("--progress", percent + "%");
+        label.textContent = file.waiting ? `waiting ${file.waiting}s` : file.progress ? percent + "%" : "…";
+    } else if (file.state === "ready") {
+        label.textContent = formatSize(file.size);
+    } else {
+        label.textContent = "not uploaded";
+    }
+}
+
+// The button is lit when there is something to send and nothing is still on
+// its way up — an entry goes whole.
+function updateSend() {
+    const onItsWay = draft.files.some(file => file.state === "uploading");
+    const something = composer.value.trim() !== "" || draft.files.some(file => file.state === "ready");
+    sendBtn.disabled = sending || onItsWay || !something;
+    sendBtn.title = sending ? "Sending" : onItsWay ? "Still uploading" : "Send";
+}
+
+// Files for the box — pasted, dropped, or picked. Each goes to the server
+// now and waits there; one at a time, its chip saying how far it is.
+function addFiles(files) {
+    const added = [...files]
+        .filter(file => file && typeof file.size === "number")
+        .map(file => ({ name: file.name || "file", size: file.size, state: "uploading", progress: 0, file }));
+    if (!added.length) return;
+
+    draft.files.push(...added);
+    renderDraft();
+    saveDraft();
+    pump();
+}
+
+// The queue: every file still to go up, in turn. One pump at a time.
+let pumping = false;
+
+async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+        for (const file of draft.files) {
+            if (file.state === "uploading" && file.file) await putUp(file);
+        }
+    } finally {
+        pumping = false;
+        saveDraft();
+    }
+}
+
+// One file's turn: up, and — where the server asks for a pause — again after it.
+async function putUp(file) {
+    const at = () => draft.files.indexOf(file);
+    const onProgress = share => { file.progress = share; showProgress(at()); };
+    const onStart = xhr => { file.xhr = xhr; };
+
+    let outcome = await stageFile(file.file, onProgress, onStart);
+
+    // The server takes 60 drops per 5 minutes from one address — a folder of
+    // photos is more than that. Wait for the window to open and try once more.
+    if (outcome.status === 429 && at() >= 0) {
+        const wait = Math.min(outcome.retryAfter || 30, 300);
+        for (let left = wait; left > 0 && at() >= 0; left--) {
+            file.waiting = left;
+            showProgress(at());
+            await sleep(1000);
+        }
+        file.waiting = 0;
+        outcome = await stageFile(file.file, onProgress, onStart);
+    }
+
+    // Taken back out of the box while it was on its way: what the server
+    // kept of it goes too.
+    if (at() < 0) {
+        if (outcome.staged) fetch("/stage/" + encodeURIComponent(outcome.staged.id), { method: "DELETE" }).catch(() => null);
+        return;
+    }
+
+    if (outcome.status >= 200 && outcome.status < 300 && outcome.staged) {
+        Object.assign(file, outcome.staged, { state: "ready", progress: 0, file: null, xhr: null });
+        if (navigator.vibrate) navigator.vibrate([50]);
+    } else {
+        file.state = "failed";
+        file.reason = outcome.status === 413 ? "too large for the server"
+            : outcome.error || (outcome.status ? `HTTP ${outcome.status}` : "no connection to the server");
+    }
+    renderDraft();
+}
+
+// Taken back out of the box. What was waiting on the server goes too, and
+// what was on its way is called off.
+function removeFile(index) {
+    const [file] = draft.files.splice(index, 1);
+    if (!file) return;
+
+    if (file.xhr) file.xhr.abort();
+    if (file.state === "ready") fetch("/stage/" + encodeURIComponent(file.id), { method: "DELETE" }).catch(() => null);
+    renderDraft();
+    saveDraft();
+}
+
+// A file that was not taken is tried again when its chip is pressed — while
+// this page still holds the file itself.
+function retryFile(index) {
+    const file = draft.files[index];
+    if (!file || file.state !== "failed" || !file.file) return;
+
+    Object.assign(file, { state: "uploading", progress: 0, waiting: 0, reason: "" });
+    renderDraft();
+    pump();
+}
+
+// Shared at once, not through the box: a frame saved from a broadcast, a
+// note too long to be a note. What the server refuses is said.
+async function uploadFiles(files, overrideChannel) {
+    const targetChannel = overrideChannel || channel;
+    for (const file of files) {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("channel", targetChannel);
+        form.append("uploader", uploader);
+
+        const res = await fetch("/upload", { method: "POST", body: form }).catch(() => null);
+        if (!res || !res.ok) notice(`${failureNotice(res)} — ${file.name}`);
+    }
+}
+
+// What was in the box when this page last went away is back in it now.
+readDraft();
+renderDraft();
+fitComposer();
+
 const overlay = document.getElementById("dragOverlay");
 let dragCounter = 0;
 
@@ -2715,7 +3131,9 @@ document.addEventListener("drop", async e => {
 
     const files = e.dataTransfer.files;
     if (!files.length) return;
-    uploadFiles(files);
+    // Dropped files wait in the box, like pasted ones, until they are sent.
+    composer.focus({ preventScroll: true });
+    addFiles(files);
 });
 
 // ========================

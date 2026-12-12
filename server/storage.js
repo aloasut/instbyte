@@ -7,6 +7,7 @@
  *
  *   <uploads>/YYYY/MM/<ts>-<id>-<name>                       uploaded files, bucketed by month
  *   <uploads>/YYYY/MM/instbyte-<date>-<time>-<id>-<slug>.md  text mirrors
+ *   <data>/.tmp/<id>-<name>                                     pasted files, waiting to be sent
  *
  * SQLite stays the source of truth for reads (listing, search, pagination).
  * The disk is a mirror that every write path keeps in step — create, edit,
@@ -117,11 +118,8 @@ function sanitiseFilename(name) {
     .trim();
 }
 
-// Stored name for a new upload. The random middle section keeps two uploads
-// that land in the same millisecond from overwriting each other.
-function uploadBasename(originalname) {
-  const prefix = Date.now() + "-" + crypto.randomBytes(3).toString("hex") + "-";
-
+// A stored name: `prefix`, then the user's own name, made to fit beside it.
+function storedName(prefix, originalname) {
   let safe = sanitiseFilename(originalname);
   if (!safe) safe = "file";
 
@@ -135,6 +133,168 @@ function uploadBasename(originalname) {
   }
 
   return prefix + safe;
+}
+
+// What stands in front of every uploaded file's stored name. The random
+// middle section keeps two uploads that land in the same millisecond from
+// overwriting each other.
+const uploadPrefix = () => Date.now() + "-" + crypto.randomBytes(3).toString("hex") + "-";
+
+// Stored name for a new upload: "<time>-<id>-<original name>".
+function uploadBasename(originalname) {
+  return storedName(uploadPrefix(), originalname);
+}
+
+// Where a new upload is written: its month folder, under a stored name that
+// nothing there has. The random part of a stored name keeps two uploads of
+// one millisecond apart as a rule; this makes sure of it instead of trusting
+// the dice, so that a file is never written over another — whatever their
+// names.
+function newUploadPath(originalname) {
+  const dir = path.join(UPLOADS_DIR, monthBucket(Date.now()));
+  let abs;
+  do {
+    abs = path.join(dir, uploadBasename(originalname));
+  } while (fs.existsSync(abs));
+  return abs;
+}
+
+// The name a file was shared under: its stored name without the prefix that
+// keeps the stored names apart on disk. Files from before monthly folders
+// carry only the timestamp.
+function sharedName(stored) {
+  return String(stored || "")
+    .replace(/^\d{13}-[0-9a-f]{6}-/, "")
+    .replace(/^\d{13}-/, "") || "file";
+}
+
+// ========================
+// STAGED FILES
+// ========================
+// A file pasted into the box is not shared yet. It goes to the server at
+// once — it may be far too large for a browser to keep — and waits in the
+// data directory's ".tmp" as "<id>-<name>" until it is sent; the page keeps
+// only the id. The send moves it into the month folder, which is a rename
+// when both are on one disk, so a file of a gigabyte is sent as fast as a
+// small one. Nothing is served from there, nothing is in the database, and
+// what is never sent goes with the retention pass.
+
+const STAGE_DIR = process.env.INSTBYTE_DATA
+  ? path.join(process.env.INSTBYTE_DATA, ".tmp")
+  : path.join(path.dirname(UPLOADS_DIR), ".tmp");
+
+// 20 hex characters — as long as the prefix a stored name carries, so a name
+// cut to fit beside this one fits the stored name as well. Not a pattern
+// Instbyte gives its own files, so nothing mistakes a staged file for one.
+const STAGED_ID_RE = /^[0-9a-f]{20}$/;
+
+function newStageId() {
+  return crypto.randomBytes(10).toString("hex");
+}
+
+// The name a staged file waits under.
+function stagedBasename(id, originalname) {
+  return storedName(id + "-", originalname);
+}
+
+// The name a staged file was shared under.
+function stagedName(basename) {
+  return String(basename).replace(/^[0-9a-f]{20}-/, "");
+}
+
+// The staged file with this id — { abs, name, size } — or null when there is
+// none: never sent and already swept, taken back, or no id of ours at all.
+function findStaged(id) {
+  if (typeof id !== "string" || !STAGED_ID_RE.test(id)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(STAGE_DIR);
+  } catch (e) {
+    return null; // nothing has been staged yet
+  }
+  const hit = entries.find(entry => entry.startsWith(id + "-"));
+  if (!hit) return null;
+
+  const abs = path.join(STAGE_DIR, hit);
+  let stat;
+  try {
+    stat = fs.statSync(abs);
+  } catch (e) {
+    return null;
+  }
+  return stat.isFile() ? { abs, name: stagedName(hit), size: stat.size } : null;
+}
+
+// Move a staged file into the month folder of now, under a stored name of
+// its own. Resolves to the file fields of its row — { filename, file_path,
+// size } — or null when there was no file to move or it would not move.
+function promoteStaged(id) {
+  const hit = findStaged(id);
+  if (!hit) return null;
+
+  const abs = newUploadPath(hit.name);
+  try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.renameSync(hit.abs, abs);
+  } catch (e) {
+    if (e.code !== "EXDEV") {
+      console.warn("Could not move staged file " + hit.abs + ":", e.message);
+      try { fs.unlinkSync(abs); } catch (_) { /* nothing of ours there */ }
+      return null;
+    }
+    // Another disk: copy it across, then drop the original.
+    try {
+      fs.copyFileSync(hit.abs, abs);
+      fs.unlinkSync(hit.abs);
+    } catch (err) {
+      console.warn("Could not move staged file " + hit.abs + ":", err.message);
+      try { fs.unlinkSync(abs); } catch (_) { /* nothing of ours there */ }
+      return null;
+    }
+  }
+  return {
+    filename: path.basename(abs),
+    file_path: pathFromUploads(abs),
+    size: hit.size,
+  };
+}
+
+// A staged file taken back out of the box before it was sent. Returns true
+// when a file was removed.
+function discardStaged(id) {
+  const hit = findStaged(id);
+  if (!hit) return false;
+  try {
+    fs.unlinkSync(hit.abs);
+  } catch (e) {
+    return false;
+  }
+  return true;
+}
+
+// Staged files last touched before `cutoff` — pasted and never sent — go the
+// way of what was shared and grew too old. Resolves to how many were removed.
+function purgeStaged(cutoff) {
+  let entries;
+  try {
+    entries = fs.readdirSync(STAGE_DIR, { withFileTypes: true });
+  } catch (e) {
+    return 0;
+  }
+  let removed = 0;
+  for (const entry of entries) {
+    // Not a link: where it points is not ours to remove.
+    if (!entry.isFile()) continue;
+    const abs = path.join(STAGE_DIR, entry.name);
+    try {
+      if (fs.statSync(abs).mtimeMs >= cutoff) continue;
+      fs.unlinkSync(abs);
+      removed++;
+    } catch (e) {
+      /* gone already, or not ours to remove */
+    }
+  }
+  return removed;
 }
 
 function firstLine(text) {
@@ -188,11 +348,30 @@ function isoDate(ts) {
   return isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-// The on-disk form of a text item: a metadata header followed by the content
-// exactly as it was shared. Each header value is JSON-quoted, which is also a
-// valid YAML double-quoted scalar, so titles and names containing quotes or
-// newlines cannot break the header.
-function renderTextDocument(item) {
+// A link whose text may hold brackets, and whose target may hold spaces.
+function markdownLink(text, target) {
+  return `[${String(text).replace(/[[\]]/g, "\\$&")}](${target.split("/").map(encodeURIComponent).join("/")})`;
+}
+
+// A file as it stands in the document of the entry it belongs to: a picture
+// is shown, anything else is a link by its name. The link is relative to the
+// document, which lies in the same month's folder as a rule.
+function fileBlock(file, documentRel) {
+  const rel = toPosix(file.file_path || file.filename);
+  let link = path.posix.relative(path.posix.dirname(toPosix(documentRel)), rel);
+  if (!link.startsWith(".")) link = "./" + link;
+  const name = sharedName(file.filename);
+  return /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(name)
+    ? "!" + markdownLink(name, link)
+    : markdownLink(name, link);
+}
+
+// The on-disk form of an entry: a metadata header — each value JSON-quoted,
+// which is also a valid YAML double-quoted scalar, so titles and names
+// containing quotes or newlines cannot break it — then the content exactly
+// as it was shared. A note sent with files is one document: the text, and
+// after it a block for each file, pictures shown and the rest linked by name.
+function renderTextDocument(item, files = []) {
   const header = {
     id: item.id,
     type: "text",
@@ -208,7 +387,13 @@ function renderTextDocument(item) {
   const lines = Object.entries(header)
     .map(([key, value]) => key + ": " + JSON.stringify(value));
 
-  return "---\n" + lines.join("\n") + "\n---\n\n" + (item.content || "");
+  const head = "---\n" + lines.join("\n") + "\n---\n\n";
+  if (!Array.isArray(files) || !files.length) return head + (item.content || "");
+
+  const blocks = [String(item.content || "").replace(/\n+$/, ""),
+    ...files.map(file => fileBlock(file, item.file_path || textMirrorRel(item)))]
+    .filter(block => block !== "");
+  return head + blocks.join("\n\n") + "\n";
 }
 
 // Write via a sibling temp file + rename so a reader never sees a half-written
@@ -225,12 +410,13 @@ function atomicWrite(abs, data) {
   }
 }
 
-// Bring the .md mirror of one text row in line with the row.
+// Bring the .md mirror of one text row in line with the row. `files` are the
+// file rows of its entry, for the blocks after the note.
 // Returns { rel, assigned, changed }, or null when there is nothing to write
 // (not a text item, unusable path, or the write failed).
 //   assigned — the row had no file_path yet, so the caller should persist rel
 //   changed  — the file on disk was missing or out of date and got rewritten
-function syncTextMirror(item) {
+function syncTextMirror(item, files = []) {
   if (!item || item.type !== "text") return null;
 
   const assigned = !item.file_path;
@@ -238,7 +424,7 @@ function syncTextMirror(item) {
   const abs = resolveStoredPath(rel);
   if (!abs) return null;
 
-  const doc = renderTextDocument(item);
+  const doc = renderTextDocument(item, files);
 
   let changed = true;
   try {
@@ -254,6 +440,47 @@ function syncTextMirror(item) {
   return { rel, assigned, changed };
 }
 
+// The files sent with the notes among these rows, by the entry they belong
+// to. A group is told apart within its channel, as it is everywhere else.
+function groupFiles(db, items) {
+  const groups = [...new Set(items.map(item => item.group_id).filter(Boolean))];
+  if (!groups.length) return Promise.resolve(new Map());
+  return new Promise(resolve => db.all(
+    `SELECT * FROM items WHERE type='file' AND group_id IN (${groups.map(() => "?").join(",")}) ORDER BY id`,
+    groups,
+    (err, rows) => {
+      const byGroup = new Map();
+      if (!err) {
+        for (const row of rows) {
+          const key = row.channel + "\u0000" + row.group_id;
+          if (!byGroup.has(key)) byGroup.set(key, []);
+          byGroup.get(key).push(row);
+        }
+      }
+      resolve(byGroup);
+    }));
+}
+
+const filesKey = item => item.channel + "\u0000" + item.group_id;
+
+// Write the mirror of one text row from what the database holds right now,
+// the files of its entry included. Always { rel, assigned, changed }, or null
+// when there is nothing to write. Never rejects.
+function writeMirror(db, item) {
+  if (!item || item.type !== "text") return Promise.resolve(null);
+  const files = item.group_id
+    ? groupFiles(db, [item]).then(byGroup => byGroup.get(filesKey(item)) || [])
+    : Promise.resolve([]);
+  return files.then(list => {
+    const result = syncTextMirror(item, list);
+    if (!result || !result.assigned) return result;
+
+    return new Promise(resolve => db.run(
+      "UPDATE items SET file_path=? WHERE id=?", [result.rel, item.id],
+      err => resolve(err ? null : result)));
+  });
+}
+
 // Sync many text rows without stalling the event loop — a channel rename can
 // touch every text item in a large channel.
 function resyncTextMirrors(db, rows) {
@@ -267,19 +494,23 @@ function resyncTextMirrors(db, rows) {
       const slice = list.splice(0, 50);
       if (!slice.length) return resolve({ scanned, written });
 
-      let pending = slice.length;
-      const done = () => {
-        if (--pending === 0) setImmediate(batch);
-      };
+      // The files of these rows' entries, read once for the batch.
+      groupFiles(db, slice).then(byGroup => {
+        let pending = slice.length;
+        const done = () => {
+          if (--pending === 0) setImmediate(batch);
+        };
 
-      slice.forEach(item => {
-        const result = syncTextMirror(item);
-        scanned++;
-        if (!result) return done();
-        if (result.changed) written++;
+        slice.forEach(item => {
+          const files = item.group_id ? byGroup.get(filesKey(item)) || [] : [];
+          const result = syncTextMirror(item, files);
+          scanned++;
+          if (!result) return done();
+          if (result.changed) written++;
 
-        if (!result.assigned) return done();
-        db.run("UPDATE items SET file_path=? WHERE id=?", [result.rel, item.id], () => done());
+          if (!result.assigned) return done();
+          db.run("UPDATE items SET file_path=? WHERE id=?", [result.rel, item.id], () => done());
+        });
       });
     }
 
@@ -287,21 +518,15 @@ function resyncTextMirrors(db, rows) {
   });
 }
 
-// Re-read one row and sync its mirror. Always works from what the database
-// holds right now, so callers can fire it straight after any UPDATE.
+// Re-read one row and sync its mirror. Works from what the database holds
+// right now, so callers can fire it straight after any UPDATE — of the row,
+// or of a file that joined its entry.
 // Resolves to the mirror's relative path, or null. Never rejects.
 function syncTextMirrorRow(db, id) {
   return new Promise(resolve => {
     db.get("SELECT * FROM items WHERE id=?", [id], (err, item) => {
       if (err || !item) return resolve(null);
-
-      const result = syncTextMirror(item);
-      if (!result) return resolve(null);
-      if (!result.assigned) return resolve(result.rel);
-
-      db.run("UPDATE items SET file_path=? WHERE id=?", [result.rel, id], err => {
-        resolve(err ? null : result.rel);
-      });
+      writeMirror(db, item).then(result => resolve(result ? result.rel : null));
     });
   });
 }
@@ -419,6 +644,17 @@ module.exports = {
   pathFromUploads,
   sanitiseFilename,
   uploadBasename,
+  newUploadPath,
+  sharedName,
+  STAGE_DIR,
+  STAGED_ID_RE,
+  newStageId,
+  stagedBasename,
+  stagedName,
+  findStaged,
+  promoteStaged,
+  discardStaged,
+  purgeStaged,
   textMirrorSlug,
   textMirrorBasename,
   textMirrorRel,

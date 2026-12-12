@@ -43,6 +43,10 @@ db.serialize(() => {
   db.run(`ALTER TABLE items ADD COLUMN title TEXT DEFAULT ''`, () => { });
   db.run(`ALTER TABLE items ADD COLUMN edited_at INTEGER DEFAULT NULL`, () => { });
 
+  // What one Send sends is one entry: a note and the files that came with it
+  // share a group id. NULL on every row that is an entry of its own.
+  db.run(`ALTER TABLE items ADD COLUMN group_id TEXT DEFAULT NULL`, () => { });
+
   // Insert default channels if empty
   db.get("SELECT COUNT(*) as count FROM channels", (err, row) => {
     if (err) {

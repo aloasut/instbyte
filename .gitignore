@@ -6,6 +6,8 @@ server/db.sqlite
 .env
 instbyte-data/
 instbyte.config.json
+# Files pasted into the box, waiting to be sent
+.tmp/
 dev-output.log
 # Desktop app build output — rebuilt by `npm run desktop:prepare`
 desktop-runtime/

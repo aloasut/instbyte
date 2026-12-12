@@ -145,3 +145,47 @@ describe('cleanup — seenBy purge on expiry', () => {
     expect(fs.existsSync(path.join(uploads, pinned))).toBe(true)
   })
 })
+
+describe('cleanup — an entry goes as a whole, and so does what was never sent', () => {
+  it('takes the files of an expired entry, and a staged file that grew too old', async () => {
+    const uploads = process.env.INSTBYTE_UPLOADS
+    const group = 'abc123def4567890'
+    const mirror = '2020/01/instbyte-20200101-000000-9-note.md'
+    const first = '2020/01/1577836800000-a1b2c3-one.bin'
+    const second = '2020/01/1577836800001-d4e5f6-two.bin'
+    for (const rel of [mirror, first, second]) {
+      fs.mkdirSync(path.dirname(path.join(uploads, rel)), { recursive: true })
+      fs.writeFileSync(path.join(uploads, rel), 'x')
+    }
+    for (const [type, filename, file_path] of [
+      ['text', null, mirror],
+      ['file', path.basename(first), first],
+      ['file', path.basename(second), second]
+    ]) {
+      await dbRun(
+        `INSERT INTO items (type, content, filename, file_path, channel, pinned, created_at, group_id)
+         VALUES (?, 'old', ?, ?, 'general', 0, 1000, ?)`,
+        [type, filename, file_path, group]
+      )
+    }
+
+    // One pasted long ago and never sent, one pasted just now.
+    const stageDir = path.join(tmpDir, '.tmp')
+    fs.mkdirSync(stageDir, { recursive: true })
+    const stale = path.join(stageDir, '0123456789abcdef0123-stale.txt')
+    const fresh = path.join(stageDir, 'fedcba9876543210fedc-fresh.txt')
+    fs.writeFileSync(stale, 'x')
+    fs.writeFileSync(fresh, 'x')
+    const longAgo = new Date(Date.now() - 48 * 3600 * 1000)
+    fs.utimesSync(stale, longAgo, longAgo)
+
+    await purgeExpired()
+
+    expect(await dbGet('SELECT COUNT(*) AS n FROM items WHERE group_id=?', [group])).toEqual({ n: 0 })
+    for (const rel of [mirror, first, second]) {
+      expect(fs.existsSync(path.join(uploads, rel))).toBe(false)
+    }
+    expect(fs.existsSync(stale)).toBe(false)
+    expect(fs.existsSync(fresh)).toBe(true)
+  })
+})

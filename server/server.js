@@ -44,7 +44,7 @@ app.use(helmet({
 }));
 
 app.use((req, res, next) => {
-  if (req.path === '/upload') return next();
+  if (req.path === '/upload' || req.path === '/stage') return next();
 
   const ct = req.headers['content-type'] || '';
 
@@ -79,7 +79,24 @@ const upload = multer({
       cb(null, dir);
     },
     filename: (req, file, cb) => {
-      cb(null, storage.uploadBasename(file.originalname));
+      // Not over a file that is already there, whatever its name.
+      cb(null, path.basename(storage.newUploadPath(file.originalname)));
+    },
+  }),
+  limits: { fileSize: config.storage.maxFileSize },
+});
+
+// A file pasted into the box waits to be sent: it lands in the staging
+// folder under the id the route hands out (see /stage and /publish).
+const stage = multer({
+  defParamCharset: "utf8",
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      fs.mkdirSync(storage.STAGE_DIR, { recursive: true });
+      cb(null, storage.STAGE_DIR);
+    },
+    filename: (req, file, cb) => {
+      cb(null, storage.stagedBasename(req.stageId, file.originalname));
     },
   }),
   limits: { fileSize: config.storage.maxFileSize },
@@ -535,6 +552,35 @@ app.post("/upload", dropLimiter, upload.single("file"), (req, res) => {
   );
 });
 
+/* STAGE — a file waits to be sent */
+// The box on the page holds what is pasted into it until Send. A file cannot
+// wait in the browser — it may be a gigabyte — so it is sent at once and
+// waits on the server, in the data directory's .tmp, under an id the page
+// keeps. Nothing is listed and nothing is in the database until /publish.
+// Answers { id, name, size }: what the page shows while it waits.
+app.post("/stage", dropLimiter, (req, res, next) => {
+  req.stageId = storage.newStageId();
+  next();
+}, stage.single("file"), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: "No file received" });
+  }
+
+  // The content is what the name says it is — the check every upload gets.
+  const ext = req.file.originalname.split('.').pop().toLowerCase();
+  if (!checkMagicNumber(req.file.path, ext)) {
+    discardUpload(req.file);
+    return res.status(400).json({ error: "File content does not match its extension" });
+  }
+
+  res.json({ id: req.stageId, name: storage.stagedName(req.file.filename), size: req.file.size });
+});
+
+// Taken back out of the box.
+app.delete("/stage/:id", (req, res) => {
+  storage.discardStaged(req.params.id);
+  res.sendStatus(200);
+});
 // Where a request ends when something throws: a body that is not the JSON
 // it claims to be, an upload over the limit, a value a handler did not
 // expect. The client gets a status and one sentence — the stack, with the
@@ -615,111 +661,268 @@ function handleTextPost(req, res) {
 app.post("/text", dropLimiter, handleTextPost);
 app.post("/push", dropLimiter, handleTextPost); // terminal-friendly alias
 
+/* PUBLISH — what Send sends, as one entry */
+// The text, if any, and the staged files by their ids go as one request. Each
+// file is moved out of .tmp into the month folder — a rename, so a file of a
+// gigabyte is sent as fast as a small one — and the rows are written note
+// first, then the files in the order they were pasted, all under one group
+// id: to the page they are one entry. The note's document on disk gets a
+// block for each file.
+// Answers { items, missing }: the rows as the list shows them, and the ids
+// of files no longer waiting — swept, or taken back out of the box. Those
+// are not sent; the rest of the entry is.
+const MAX_PUBLISHED_FILES = 100;
+
+const newGroupId = () => crypto.randomBytes(8).toString("hex");
+
+// One row of an entry. Resolves to its id.
+function insertRow(row) {
+  const columns = row.type === "text"
+    ? ["type", "content", "channel", "uploader", "group_id", "created_at"]
+    : ["type", "filename", "file_path", "size", "channel", "uploader", "group_id", "created_at"];
+  return new Promise((resolve, reject) => db.run(
+    `INSERT INTO items (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+    columns.map(column => row[column]),
+    function (err) { err ? reject(err) : resolve(this.lastID); }
+  ));
+}
+
+app.post("/publish", dropLimiter, async (req, res) => {
+  const body = req.body || {};
+  const channel = cleanName(body.channel, 64);
+  const uploader = cleanName(body.uploader, 64);
+  const content = typeof body.content === "string" ? body.content : "";
+  const note = content.trim() ? content : "";
+
+  if (!channel) return res.status(400).json({ error: "Channel is required" });
+  if (body.files !== undefined && !Array.isArray(body.files)) {
+    return res.status(400).json({ error: "files must be a list of staged ids" });
+  }
+  const asked = [...new Set((Array.isArray(body.files) ? body.files : []).filter(id => typeof id === "string"))]
+    .slice(0, MAX_PUBLISHED_FILES);
+  if (!note && !asked.length) return res.status(400).json({ error: "Nothing to send" });
+
+  // Out of .tmp first. A file that is no longer there is not sent; the rest is.
+  const missing = [];
+  const moved = [];
+  for (const id of asked) {
+    const file = storage.promoteStaged(id);
+    if (file) moved.push(file);
+    else missing.push(id);
+  }
+
+  // One id for the entry when it has more than one part.
+  const group = (note ? moved.length > 0 : moved.length > 1) ? newGroupId() : null;
+  const now = Date.now();
+  const rows = [];
+  if (note) rows.push({ type: "text", content: note, channel, uploader, group_id: group, created_at: now });
+  moved.forEach(file => rows.push({ type: "file", ...file, channel, uploader, group_id: group, created_at: now }));
+
+  try {
+    for (const row of rows) row.id = await insertRow(row);
+  } catch (err) {
+    console.error("Publish failed:", err);
+    // Not half an entry, and no file without a row.
+    storage.deleteStoredFiles(rows.filter(row => row.type === "file"));
+    return res.status(500).json({ error: "Failed to save the entry" });
+  }
+
+  // The note's document on disk, with a block for each file it came with.
+  if (note) {
+    const rel = await storage.syncTextMirrorRow(db, rows[0].id);
+    if (rel) rows[0].file_path = rel;
+  }
+
+  rows.forEach(row => io.emit("new-item", row));
+  res.json({ items: rows, missing });
+});
+
+/* ── ENTRIES ─────────────────────────────────────────────────────
+   What one Send sends is one entry: a note and the files that came with it
+   share a group id, and the page shows them as one row — as one document,
+   once it is unfolded. So they are read as one: whole, never split over two
+   pages, and counted once. A row without a group is an entry of its own. */
+
+// Tells the rows of an entry apart in a query: a group by its id, a lone row by its own.
+const ENTRY_OF = "CASE WHEN group_id IS NULL OR group_id = '' THEN 'i' || id ELSE 'g' || group_id END";
+
+// Which rows a change to one row reaches: those of its entry. A group is
+// told apart within its channel, so one id used in two channels is two entries.
+function scopeOf(item) {
+  return item.group_id
+    ? { sql: "group_id=? AND channel=?", args: [item.group_id, item.channel] }
+    : { sql: "id=?", args: [item.id] };
+}
+
+const entryMark = row => (row.group_id ? "g" + row.group_id : "i" + row.id);
+
+// The rows of one entry as the page shows them: the note, then the files in
+// the order they were sent.
+function inEntryOrder(rows) {
+  const notes = rows.filter(row => row.type === "text");
+  const files = rows.filter(row => row.type !== "text").sort((a, b) => a.id - b.id);
+  return [...notes, ...files];
+}
+
+// The rows of the first `count` entries of a list that is in entry order.
+function cutEntries(rows, count) {
+  const kept = [];
+  let seen = 0;
+  let mark = null;
+  for (const row of rows) {
+    const next = entryMark(row);
+    if (next !== mark) {
+      if (seen === count) break;
+      seen++;
+      mark = next;
+    }
+    kept.push(row);
+  }
+  return kept;
+}
+
+function queryAll(sql, params) {
+  return new Promise((resolve, reject) => db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
+}
+
+// No more placeholders than this in one IN (…): a build of SQLite from before
+// 3.32 takes 999.
+const IN_CHUNK = 500;
+
+async function rowsOfEntries(channel, marks) {
+  const rows = [];
+  for (let i = 0; i < marks.length; i += IN_CHUNK) {
+    const part = marks.slice(i, i + IN_CHUNK);
+    rows.push(...await queryAll(
+      `SELECT * FROM items WHERE channel=? AND ${ENTRY_OF} IN (${part.map(() => "?").join(",")})`,
+      [channel, ...part]));
+  }
+  return rows;
+}
+
+/* The entries of a channel with the rows of each.
+     where, args         — narrows the rows first, as "AND pinned=0" does
+     having, havingArgs  — keeps entries by what they hold, as a day does by its first row
+     order               — over the entries: MAX(pinned), MIN(created_at), MIN(id)
+     limit, offset       — a page of entries; neither, for all of them
+     most                — counts no further than this; the total is a floor then
+   Resolves to { rows, total }: the rows of those entries, in the order the page
+   shows them, and how many entries matched altogether. */
+async function readEntries(channel, { where = "", args = [], having = "", havingArgs = [], order = "", limit, offset = 0, most } = {}) {
+  const counted = await queryAll(
+    `SELECT COUNT(*) AS total FROM (
+       SELECT 1 FROM items WHERE channel=? ${where} GROUP BY ${ENTRY_OF} ${having} ${Number.isInteger(most) ? "LIMIT ?" : ""})`,
+    [channel, ...args, ...havingArgs, ...(Number.isInteger(most) ? [most] : [])]);
+  const total = counted[0].total;
+  if (!total) return { rows: [], total: 0 };
+
+  const paged = Number.isInteger(limit);
+  const entries = await queryAll(
+    `SELECT ${ENTRY_OF} AS entry FROM items WHERE channel=? ${where}
+     GROUP BY entry ${having} ${order} ${paged ? "LIMIT ? OFFSET ?" : ""}`,
+    [channel, ...args, ...havingArgs, ...(paged ? [limit, offset] : [])]);
+
+  const marks = entries.map(entry => entry.entry);
+  const byEntry = new Map();
+  for (const row of await rowsOfEntries(channel, marks)) {
+    const mark = entryMark(row);
+    if (!byEntry.has(mark)) byEntry.set(mark, []);
+    byEntry.get(mark).push(row);
+  }
+  return { rows: marks.flatMap(mark => inEntryOrder(byEntry.get(mark) || [])), total };
+}
 
 /* DELETE ITEM */
+// An entry goes as a whole: a note takes the files it was sent with.
 app.delete("/item/:id", (req, res) => {
   const id = req.params.id;
 
   db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
     if (!item) return res.sendStatus(404);
 
-    storage.deleteStoredFile(item);
-
-    db.run(`DELETE FROM items WHERE id=?`, [id], () => {
-      seenBy.delete(parseInt(id));
-      io.emit("delete-item", id);
-      res.sendStatus(200);
+    const scope = scopeOf(item);
+    db.all(`SELECT id, file_path, filename FROM items WHERE ${scope.sql}`, scope.args, (err, members) => {
+      if (err || !members) return res.sendStatus(500);
+      storage.deleteStoredFiles(members).then(() => {
+        db.run(`DELETE FROM items WHERE ${scope.sql}`, scope.args, () => {
+          members.forEach(member => seenBy.delete(member.id));
+          members.forEach(member => io.emit("delete-item", member.id));
+          res.sendStatus(200);
+        });
+      });
     });
   });
 });
 
 /* PIN */
+// An entry is pinned as a whole.
 app.post("/pin/:id", (req, res) => {
   const id = req.params.id;
 
-  db.run(
-    `UPDATE items SET pinned = CASE WHEN pinned=1 THEN 0 ELSE 1 END WHERE id=?`,
-    [id],
-    () => {
-      storage.syncTextMirrorRow(db, id).then(() => {
-        io.emit("pin-update");
-        res.sendStatus(200);
-      });
-    }
-  );
-});
+  db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
+    if (!item) return res.sendStatus(200);
 
+    const scope = scopeOf(item);
+    db.run(`UPDATE items SET pinned=? WHERE ${scope.sql}`, [item.pinned ? 0 : 1, ...scope.args], () => {
+      // The header of a note's document says whether it is pinned.
+      db.all(`SELECT * FROM items WHERE type='text' AND ${scope.sql}`, scope.args, (err, notes) => {
+        const sync = err ? Promise.resolve() : storage.resyncTextMirrors(db, notes);
+        sync.then(() => {
+          io.emit("pin-update");
+          res.sendStatus(200);
+        });
+      });
+    });
+  });
+});
 /* GET ITEMS */
-// Without `day`: a page of the newest unpinned items — 10 at a time — with
+// Without `day`: a page of the newest unpinned entries — 10 at a time — with
 // the pinned ones in front of the first page. With `day` (YYYY-MM-DD): all
-// that one day holds, on this machine's clock, newest first.
-app.get("/items/:channel", (req, res) => {
+// that one day holds, on this machine's clock, pinned first and newest first.
+// An entry is of the day its first row is of, and is never cut in two: the
+// day's limit is on entries. `total` counts entries; `items` holds their rows,
+// the note of an entry first and its files after it.
+app.get("/items/:channel", async (req, res) => {
   const channel = req.params.channel;
 
-  if (typeof req.query.day === "string") {
-    const bounds = dayBounds(req.query.day);
-    if (!bounds) return res.status(400).json({ error: "day must be a real date, written YYYY-MM-DD" });
+  try {
+    if (typeof req.query.day === "string") {
+      const bounds = dayBounds(req.query.day);
+      if (!bounds) return res.status(400).json({ error: "day must be a real date, written YYYY-MM-DD" });
 
-    db.all(
-      `SELECT * FROM items WHERE channel=? AND created_at >= ? AND created_at < ?
-       ORDER BY pinned DESC, created_at DESC LIMIT ?`,
-      [channel, bounds.start, bounds.end, DAY_LIMIT + 1],
-      (err, rows) => {
-        if (err) return res.status(500).json({ error: "DB error" });
-        // A day with more than a page can show still opens; the rest is said.
-        const truncated = rows.length > DAY_LIMIT;
-        if (truncated) {
-          res.set("X-Day-Truncated", "1");
-          rows.length = DAY_LIMIT;
-        }
-        res.json({ items: rows, hasMore: false, page: 1, total: rows.length, day: req.query.day, truncated });
-      }
-    );
-    return;
-  }
-
-  // Page 1 whenever the number is missing or nonsense, and never so large
-  // that the offset stops being an integer.
-  const page = Math.min(Math.max(Math.floor(parseInt(req.query.page, 10) || 1), 1), 1000000);
-  const limit = 10;
-  const offset = (page - 1) * limit;
-
-  db.get(
-    `SELECT COUNT(*) as count FROM items WHERE channel=? AND pinned=0`,
-    [channel],
-    (err, row) => {
-      if (err) return res.status(500).json({ error: "DB error" });
-
-      const totalUnpinned = row.count;
-      const hasMore = offset + limit < totalUnpinned;
-
-      db.all(
-        `SELECT * FROM items WHERE channel=? AND pinned=0 
-         ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-        [channel, limit, offset],
-        (err, unpinned) => {
-          if (err) return res.status(500).json({ error: "DB error" });
-
-          if (page === 1) {
-            // only fetch pinned on first page
-            db.all(
-              `SELECT * FROM items WHERE channel=? AND pinned=1 
-               ORDER BY created_at DESC`,
-              [channel],
-              (err, pinned) => {
-                if (err) return res.status(500).json({ error: "DB error" });
-                res.json({ items: [...pinned, ...unpinned], hasMore, page, total: totalUnpinned });
-              }
-            );
-          } else {
-            res.json({ items: unpinned, hasMore, page, total: totalUnpinned });
-          }
-        }
-      );
+      const found = await readEntries(channel, {
+        having: "HAVING MIN(created_at) >= ? AND MIN(created_at) < ?", havingArgs: [bounds.start, bounds.end],
+        order: "ORDER BY MAX(pinned) DESC, MIN(created_at) DESC, MIN(id) DESC",
+        limit: DAY_LIMIT + 1, most: DAY_LIMIT + 1,
+      });
+      // A day with more entries than a page can show still opens; the rest is said.
+      const truncated = found.total > DAY_LIMIT;
+      if (truncated) res.set("X-Day-Truncated", "1");
+      const items = truncated ? cutEntries(found.rows, DAY_LIMIT) : found.rows;
+      return res.json({ items, hasMore: false, page: 1, total: truncated ? DAY_LIMIT : found.total, day: req.query.day, truncated });
     }
-  );
-});
 
+    // Page 1 whenever the number is missing or nonsense, and never so large
+    // that the offset stops being an integer.
+    const page = Math.min(Math.max(Math.floor(parseInt(req.query.page, 10) || 1), 1), 1000000);
+    const limit = 10;
+    const offset = (page - 1) * limit;
+
+    const newest = await readEntries(channel, {
+      where: "AND pinned=0",
+      order: "ORDER BY MIN(created_at) DESC, MIN(id) DESC",
+      limit, offset,
+    });
+    let items = newest.rows;
+    if (page === 1) {
+      const pinned = await readEntries(channel, { where: "AND pinned=1", order: "ORDER BY MIN(created_at) DESC, MIN(id) DESC" });
+      items = [...pinned.rows, ...items];
+    }
+    return res.json({ items, hasMore: offset + limit < newest.total, page, total: newest.total });
+  } catch (err) {
+    return res.status(500).json({ error: "DB error" });
+  }
+});
 
 /* TIMELINE */
 // The first and the last instant of a day written YYYY-MM-DD on this machine's
@@ -736,15 +939,17 @@ function dayBounds(day) {
 // How much of one day the list opens at most.
 const DAY_LIMIT = 1000;
 
-// One bucket per day that has items, newest first, with a count. It is what
-// the timeline beside the list is drawn from; pinned items count too.
+// One bucket per day that has entries, newest first, with a count. It is what
+// the timeline beside the list is drawn from; pinned entries count too. An
+// entry is of the day its first row is of, and counts once.
 app.get("/timeline/:channel", (req, res) => {
   const channel = req.params.channel;
   db.all(
-    `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS day,
+    `SELECT strftime('%Y-%m-%d', first_at / 1000, 'unixepoch', 'localtime') AS day,
             COUNT(*) AS count
-     FROM items
-     WHERE channel=? AND typeof(created_at) = 'integer' AND created_at > 0
+     FROM (SELECT MIN(created_at) AS first_at FROM items
+           WHERE channel=? AND typeof(created_at) = 'integer' AND created_at > 0
+           GROUP BY ${ENTRY_OF})
      GROUP BY day
      ORDER BY day DESC`,
     [channel],
@@ -760,44 +965,53 @@ app.get("/timeline/:channel", (req, res) => {
 // A search answers with its newest matches only, never with everything a short
 // query happens to touch: a common word in a long-lived channel matched four
 // thousand items here — 28 MB to send, and half a minute before the page came
-// back. One row more than the limit is asked for, so that the header is set
+// back. What matches is an entry when any part of it does — a file found by
+// its name comes with the note it was sent with — and it comes whole. The
+// limit is on entries, and one more is asked for, so that the header is set
 // only when something really was left out.
 const SEARCH_LIMIT = 100;
 
-function cutToLimit(res, rows) {
-  if (rows.length <= SEARCH_LIMIT) return rows;
-  res.set("X-Search-Truncated", "1");
-  return rows.slice(0, SEARCH_LIMIT);
-}
-
-app.get("/search/:channel/:q", (req, res) => {
+app.get("/search/:channel/:q", async (req, res) => {
   const { channel, q } = req.params;
 
-  db.all(
-    `SELECT * FROM items 
-     WHERE channel=? AND (content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\')
-     ORDER BY pinned DESC, created_at DESC
-     LIMIT ?`,
-    [channel, likePattern(q), likePattern(q), SEARCH_LIMIT + 1],
-    (err, rows) => err ? res.status(500).json({ error: "DB error" }) : res.json(cutToLimit(res, rows))
-  );
+  try {
+    const found = await readEntries(channel, {
+      where: "AND (content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\')",
+      args: [likePattern(q), likePattern(q)],
+      order: "ORDER BY MAX(pinned) DESC, MIN(created_at) DESC, MIN(id) DESC",
+      limit: SEARCH_LIMIT + 1, most: SEARCH_LIMIT + 1,
+    });
+    const truncated = found.total > SEARCH_LIMIT;
+    if (truncated) res.set("X-Search-Truncated", "1");
+    res.json(cutEntries(found.rows, SEARCH_LIMIT));
+  } catch (err) {
+    res.status(500).json({ error: "DB error" });
+  }
 });
 
 /* GLOBAL SEARCH */
-app.get("/search/:q", (req, res) => {
+app.get("/search/:q", async (req, res) => {
   const q = req.params.q;
 
-  db.all(
-    `SELECT * FROM items 
-     WHERE content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\'
-     ORDER BY channel ASC, pinned DESC, created_at DESC
-     LIMIT ?`,
-    [likePattern(q), likePattern(q), SEARCH_LIMIT + 1],
-    (err, rows) => {
-      if (err) return res.status(500).json({ error: "DB error" });
-      res.json(cutToLimit(res, rows));
+  try {
+    const found = await queryAll(
+      `SELECT channel, ${ENTRY_OF} AS entry FROM items
+       WHERE content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\'
+       GROUP BY channel, entry
+       ORDER BY channel ASC, MAX(pinned) DESC, MIN(created_at) DESC, MIN(id) DESC
+       LIMIT ?`,
+      [likePattern(q), likePattern(q), SEARCH_LIMIT + 1]);
+
+    const truncated = found.length > SEARCH_LIMIT;
+    const rows = [];
+    for (const entry of truncated ? found.slice(0, SEARCH_LIMIT) : found) {
+      rows.push(...inEntryOrder(await rowsOfEntries(entry.channel, [entry.entry])));
     }
-  );
+    if (truncated) res.set("X-Search-Truncated", "1");
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: "DB error" });
+  }
 });
 
 app.get("/channels", (req, res) => {
@@ -902,6 +1116,7 @@ app.post("/channels/:name/clear", channelLimiter, (req, res) => {
 });
 
 /* MOVE ROW */
+// An entry moves as a whole.
 app.patch("/item/:id/move", (req, res) => {
   const { id } = req.params;
   const { channel } = req.body;
@@ -915,16 +1130,26 @@ app.patch("/item/:id/move", (req, res) => {
     if (err) return res.status(500).json({ error: "Move failed" });
     if (!row) return res.status(404).json({ error: "Channel not found" });
 
-    db.run("UPDATE items SET channel=? WHERE id=?", [channel, id], function (err) {
+    db.get("SELECT * FROM items WHERE id=?", [id], (err, item) => {
       if (err) return res.status(500).json({ error: "Move failed" });
-      storage.syncTextMirrorRow(db, id).then(() => {
-        io.emit("item-moved", { id: parseInt(id), channel });
-        res.json({ id, channel });
+      // By group alone: the channel a scope carries is the one they are leaving.
+      const scope = item && item.group_id ? { sql: "group_id=?", args: [item.group_id] } : { sql: "id=?", args: [id] };
+
+      db.run(`UPDATE items SET channel=? WHERE ${scope.sql}`, [channel, ...scope.args], function (err) {
+        if (err) return res.status(500).json({ error: "Move failed" });
+        // Read again: they are in the new channel now, which is where the scope finds them.
+        db.all(`SELECT * FROM items WHERE channel=? AND ${scope.sql}`, [channel, ...scope.args], (err, members) => {
+          if (err || !members) return res.status(500).json({ error: "Move failed" });
+          // The channel sits in the header of every note's document.
+          storage.resyncTextMirrors(db, members.filter(member => member.type === "text")).then(() => {
+            members.forEach(member => io.emit("item-moved", { id: member.id, channel }));
+            res.json({ id, channel });
+          });
+        });
       });
     });
   });
 });
-
 /* UPDATE ITEM TITLE */
 app.patch("/item/:id/title", (req, res) => {
   const { id } = req.params;

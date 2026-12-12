@@ -2,9 +2,13 @@
  * desktop/test/compose.mjs
  *
  * Typing in the app window: the web UI in WebKit, used as it is every day.
- * The box grows with what is typed, Enter sends and Shift+Enter starts a new
- * line, the list keeps those line breaks — once a row is unfolded, for a row
- * shows one line until then. "+" for a channel works there —
+ * The box is a chat's: three lines that grow with what is typed, and files
+ * pasted or dropped in as chips that wait — on the server, in its .tmp —
+ * until Send sends the text and the files as one entry, which the list shows
+ * as one row and unfolds into one document. Enter sends and Shift+Enter
+ * starts a new line, the list keeps those line breaks — once a row is
+ * unfolded, for a row shows one line until then. What is in the box outlives
+ * a reload. "+" for a channel works there —
  * the webview answers window.prompt with null, so the page asks in itself —
  * and what cannot be undone asks first.
  *
@@ -27,6 +31,8 @@ import {
   tempHome,
   test,
 } from "./harness.mjs";
+import fs from "node:fs";
+import path from "node:path";
 
 const PORT = 38171;
 
@@ -90,7 +96,7 @@ export async function run() {
   });
 
   const home = tempHome();
-  seedSettings(home, { port: PORT });
+  const dataDir = seedSettings(home, { port: PORT });
   let session = await launch({ home });
 
   try {
@@ -121,7 +127,7 @@ export async function run() {
       equal(await main.eval(`localStorage.getItem("name")`), NAME, "and kept");
     });
 
-    await test("the box is one line, grows with the text, and stops at half the window", async () => {
+    await test("the box is three lines to begin with, grows with the text, and stops at half the window", async () => {
       const sizes = await inPage(() => {
         const box = document.getElementById("msg");
         const type = text => {
@@ -133,22 +139,37 @@ export async function run() {
         const six = type("1\n2\n3\n4\n5\n6");
         const many = type(Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n"));
         const overflow = box.style.overflowY;
+        const after = type("");
+        const send = document.getElementById("sendBtn").getBoundingClientRect();
+        const bar = document.querySelector(".composer-bar").getBoundingClientRect();
+        const attach = document.getElementById("attachBtn").getBoundingClientRect();
         return {
           one,
           six,
           many,
           overflow,
+          after,
           limit: Math.round(window.innerHeight / 2),
-          after: type(""),
-          button: Math.round(document.querySelector(".composer button").getBoundingClientRect().height),
+          send: [Math.round(send.width), Math.round(send.height)],
+          sendFromTheEdge: Math.round(bar.right - send.right),
+          barUnderTheText: Math.round(bar.top - box.getBoundingClientRect().bottom),
+          attachLeft: Math.round(attach.left - bar.left),
+          icons: [!!document.querySelector("#sendBtn svg"), !!document.querySelector("#attachBtn svg"), !!document.querySelector("#startBroadcastBtn svg")],
+          dark: document.getElementById("sendBtn").disabled,
+          lit: (type("x"), document.getElementById("sendBtn").disabled),
         };
       });
-      check(sizes.one < 48, `one line is ${sizes.one}px`);
-      check(sizes.six > sizes.one + 4 * 19 && sizes.six < sizes.one + 6 * 21, `six lines are ${sizes.six}px`);
+      check(Math.abs(sizes.one - 68) <= 1, `three lines to begin with: ${sizes.one}px`);
+      check(Math.abs(sizes.six - sizes.one - 3 * 20) <= 2, `six lines are three more: ${sizes.six}px`);
       equal(sizes.many, sizes.limit, "no taller than half the window");
       equal(sizes.overflow, "auto", "and it scrolls there");
-      equal(sizes.after, sizes.one, "empty again: one line");
-      check(Math.abs(sizes.button - sizes.one) <= 3, `Send is as tall as the line beside it (${sizes.button}px against ${sizes.one}px)`);
+      equal(sizes.after, sizes.one, "empty again: three lines");
+      that(sizes.send[0] === sizes.send[1] && sizes.send[0] >= 30, "Send is a round button", sizes.send);
+      check(sizes.sendFromTheEdge >= 0 && sizes.sendFromTheEdge <= 2 && sizes.barUnderTheText >= 0, `at the end of the row under the text (${sizes.sendFromTheEdge}px from the edge, ${sizes.barUnderTheText}px under)`);
+      check(sizes.attachLeft <= 2, `the paperclip starts that row (${sizes.attachLeft}px in)`);
+      equal(JSON.stringify(sizes.icons), JSON.stringify([true, true, true]), "Send, the paperclip and Broadcast are each drawn with an icon");
+      equal(JSON.stringify([sizes.dark, sizes.lit]), JSON.stringify([true, false]), "Send is dark while the box is empty, and lit once something is in it");
+      await inPage(TYPE, "");
     });
 
     await test("Enter sends; Shift+Enter is left for a new line", async () => {
@@ -174,6 +195,228 @@ export async function run() {
       await sleep(800);
       equal((await inPage(NOTES)).length, before + 1, "neither of them shared anything");
       await inPage(TYPE, "");
+    });
+    /* ── the box, as a chat has it: what is pasted waits in it until Send ── */
+
+    // One row per entry, with how many files came with it.
+    const ROWS = () => [...document.querySelectorAll("#items .item")].map(el => ({
+      type: el.querySelector(".left").dataset.type,
+      files: el._files.length,
+      line: el.querySelector(".item-line").textContent,
+    }));
+    // The box: its text, its chips, and its Send button.
+    const BOX = () => ({
+      text: document.getElementById("msg").value,
+      chips: [...document.querySelectorAll("#draftFiles .chip")].map(chip => ({
+        state: chip.className.replace("chip ", ""),
+        name: chip.querySelector(".chip-name").textContent,
+        said: chip.querySelector(".chip-size").textContent,
+        mark: chip.querySelector("svg") ? chip.querySelector("svg").getAttribute("class").replace("lucide lucide-", "") : "",
+      })),
+      send: document.getElementById("sendBtn").disabled,
+      said: document.getElementById("sendBtn").title,
+    });
+    // True once the box holds `n` files and none is still on its way up.
+    const SETTLED = n => `draft.files.length === ${n} && draft.files.every(f => f.state !== "uploading")`;
+    // True once the newest row is an entry whose files have all joined it.
+    const ENTRY = (count, files) => `document.querySelectorAll("#items .item").length === ${count} && document.querySelector("#items .item")._files.length === ${files}`;
+
+    // What waits on the server, by the name it was shared under.
+    const waiting = () => {
+      const dir = path.join(dataDir, ".tmp");
+      // By name: the ids in front of them are in no order of ours.
+      return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).map(name => name.replace(/^[0-9a-f]{20}-/, "")).sort();
+    };
+    const untilEmpty = async () => {
+      for (let waited = 0; waited < 40 && waiting().length; waited++) await sleep(100);
+      return waiting();
+    };
+    // The note documents on disk, newest first.
+    const documents = () => {
+      const out = [];
+      const walk = dir => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const abs = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(abs);
+          else if (/^instbyte-.*\.md$/.test(entry.name)) out.push({ name: entry.name, text: fs.readFileSync(abs, "utf8") });
+        }
+      };
+      walk(path.join(dataDir, "uploads"));
+      return out.reverse();
+    };
+    const same = (a, b, message) => equal(JSON.stringify(a), JSON.stringify(b), message);
+
+    await test("a file put in the box waits there — on the server, in its .tmp — and nothing is shared until Send", async () => {
+      const before = (await inPage(ROWS)).length;
+      await inPage(() => {
+        addFiles([new File(["the notes"], "notes.txt", { type: "text/plain" }), new File(["%PDF-1.4 x"], "plan.pdf", { type: "application/pdf" })]);
+      });
+      await main.waitFor(SETTLED(2), 15_000);
+      const held = await inPage(BOX);
+      same(held.chips.map(chip => `${chip.name} ${chip.said} ${chip.mark}`), ["notes.txt 9 B file-text", "plan.pdf 10 B book-open"], "two chips: the name, the size, and a mark for the kind of file");
+      equal([held.text, held.send].join(), ",false", "nothing typed, and Send is lit all the same: there is something to send");
+      equal((await inPage(ROWS)).length, before, "and nothing is in the list yet");
+      same(waiting(), ["notes.txt", "plan.pdf"], "both files wait in the data directory's .tmp");
+    });
+
+    await test("Send sends the text and the files as one entry: one row in the list, one document unfolded, one document on disk", async () => {
+      const before = (await inPage(ROWS)).length;
+      await inPage(TYPE, "Meeting notes\nfirst point\nsecond point");
+      await inPage(PRESS, "Enter");
+      await main.waitFor(ENTRY(before + 1, 2), 15_000);
+      const entry = await inPage(() => {
+        const el = document.querySelector("#items .item");
+        const folded = {
+          line: el.querySelector(".item-line").textContent,
+          marks: [...el.querySelectorAll(".entry-files svg")].map(mark => mark.getAttribute("class").replace("lucide lucide-", "")),
+          height: Math.round(el.getBoundingClientRect().height),
+          laidOut: el.querySelector(".item-body").childElementCount,
+        };
+        expandItem(el);
+        const body = el.querySelector(".item-body");
+        return {
+          folded,
+          text: (body.querySelector(".item-text") || {}).textContent,
+          blocks: [...body.querySelectorAll(".file-block")].map(block => block.querySelector("a").textContent + " " + block.querySelector(".size-tag").textContent + " " + (block.querySelector("[data-preview-id]") ? "eye" : "-")),
+          one: el._files.length === 2 && el._files.every(file => file.group_id && file.group_id === el._item.group_id),
+        };
+      });
+      equal(entry.folded.line, "Meeting notes", "folded: one row, with the note's first line");
+      same(entry.folded.marks, ["file-text", "book-open"], "and a small mark for each file that came with it");
+      check(entry.folded.height <= 44 && entry.folded.laidOut === 0, `one line tall, nothing laid out before it is unfolded: ${JSON.stringify(entry.folded)}`);
+      equal(entry.text, "Meeting notes\nfirst point\nsecond point", "unfolded: the note");
+      same(entry.blocks, ["notes.txt 9 B eye", "plan.pdf 10 B eye"], "and under it a line for each file, each with a way to look inside");
+      equal(entry.one, true, "the note and the two files are one entry on the server");
+      same(await inPage(BOX), { text: "", chips: [], send: true, said: "Send" }, "the box is empty again, and Send is dark");
+      equal(await untilEmpty(), [], "nothing is left waiting in .tmp");
+      const doc = documents()[0];
+      check(!!doc && doc.text.includes("---\n\nMeeting notes\nfirst point\nsecond point\n\n")
+        && /\n\n\[notes\.txt\]\(\.\/\d{13}-[0-9a-f]{6}-notes\.txt\)\n\n\[plan\.pdf\]\(\.\/\d{13}-[0-9a-f]{6}-plan\.pdf\)\n$/.test(doc.text),
+        `one document on disk: the note, then a block for each file — ${doc ? doc.name : "(none)"}`);
+      await inPage(() => collapseItems());
+    });
+
+    await test("what is in the box outlives a reload — the text and the files are still there, and still send", async () => {
+      const before = (await inPage(ROWS)).length;
+      await inPage(TYPE, "Still here after a reload");
+      await inPage(() => { addFiles([new File(["kept"], "kept.txt", { type: "text/plain" })]); });
+      await main.waitFor(SETTLED(1), 15_000);
+
+      // The page goes, and comes back.
+      await main.eval("setTimeout(() => location.reload(), 50); true");
+      await main.waitHello(hello => hello.href === `http://localhost:${PORT}/`, 30_000, { signIn: false });
+      await main.waitFor(`typeof addFiles === "function" && ${SETTLED(1)} && document.getElementById("msg").value === "Still here after a reload"`, 20_000);
+      same(await inPage(BOX), { text: "Still here after a reload", chips: [{ state: "ready", name: "kept.txt", said: "4 B", mark: "file-text" }], send: false, said: "Send" }, "the text is in the box, and the file is a chip again");
+
+      const kept = JSON.parse(await main.eval(`localStorage.getItem("instbyte_draft")`, 10_000));
+      equal(`${kept.text} | ${kept.files.map(file => `${file.id.length}:${Object.keys(file).sort().join()}`).join(",")}`, "Still here after a reload | 20:id,name,size", "the browser kept the text, and of the file only its id, its name and its size");
+
+      await inPage(PRESS, "Enter");
+      await main.waitFor(ENTRY(before + 1, 1), 15_000);
+      equal((await inPage(ROWS))[0].line, "Still here after a reload", "sent after all: one entry, the text and the file");
+      equal(await untilEmpty(), [], "and .tmp is empty again");
+    });
+
+    await test("a file taken back out of the box is gone from the server too", async () => {
+      await inPage(() => { addFiles([new File(["x"], "gone.txt", { type: "text/plain" })]); });
+      await main.waitFor(SETTLED(1), 15_000);
+      same(waiting(), ["gone.txt"], "one file is waiting");
+      await inPage(() => document.querySelector("#draftFiles .chip-x").click());
+      equal(await inPage(BOX).then(box => box.chips.length), 0, "the chip is gone");
+      equal(await untilEmpty(), [], "and so is the file in .tmp");
+    });
+
+    await test("nothing is sent while a file is still on its way up: Send waits for it, and says so", async () => {
+      const before = (await inPage(ROWS)).length;
+      // An upload that takes a moment — the wire is stood in for; the rest is the page's own.
+      await inPage(() => {
+        window.__realStage = stageFile;
+        stageFile = (file, onProgress) => new Promise(resolve => {
+          onProgress(0.5);
+          setTimeout(() => resolve({ status: 200, staged: { id: "0123456789abcdef0123", name: file.name, size: file.size } }), 1500);
+        });
+        addFiles([new File(["slow"], "slow.txt", { type: "text/plain" })]);
+      });
+      const onItsWay = await inPage(BOX);
+      same(onItsWay.chips.map(chip => `${chip.state} ${chip.said}`), ["uploading 50%"], "the chip says how far the file is");
+      equal(`${onItsWay.send},${onItsWay.said}`, "true,Still uploading", "and Send is dark until it is up");
+
+      await inPage(TYPE, "typed while it uploads");
+      equal((await inPage(PRESS, "Enter")).stopped, true, "Enter is taken all the same");
+      equal(await main.eval(`(document.querySelector(".notice-toast") || {}).textContent || ""`, 10_000), "Still uploading — it can be sent in a moment.", "and the page says why nothing went");
+      equal((await inPage(ROWS)).length, before, "nothing was sent");
+
+      await main.waitFor(SETTLED(1), 15_000);
+      equal(await inPage(BOX).then(box => `${box.send}`), "false", "up: Send is lit again");
+      await inPage(() => {
+        stageFile = window.__realStage;
+        document.getElementById("msg").value = "";
+        document.getElementById("msg").dispatchEvent(new Event("input", { bubbles: true }));
+        removeFile(0);
+      });
+    });
+
+    await test("a file the server will not take stays in the box, said on its chip — the rest is sent without it", async () => {
+      const before = (await inPage(ROWS)).length;
+      await inPage(() => {
+        addFiles([new File(["not a picture"], "fake.png", { type: "image/png" }), new File(["fine"], "fine.txt", { type: "text/plain" })]);
+      });
+      await main.waitFor(SETTLED(2), 15_000);
+      const held = await inPage(() => ({
+        chips: [...document.querySelectorAll("#draftFiles .chip")].map(chip => `${chip.className.replace("chip ", "")} ${chip.querySelector(".chip-name").textContent} ${chip.querySelector(".chip-size").textContent}`),
+        said: document.querySelector("#draftFiles .chip.failed").title,
+      }));
+      same(held.chips, ["failed fake.png not uploaded", "ready fine.txt 4 B"], "one chip refused, one waiting");
+      check(/was not uploaded — File content does not match its extension\. Press it to try again\.$/.test(held.said), `and why, on the chip: ${held.said}`);
+
+      await inPage(TYPE, "with what was taken");
+      await inPage(PRESS, "Enter");
+      await main.waitFor(ENTRY(before + 1, 1), 15_000);
+      same((await inPage(BOX)).chips.map(chip => `${chip.state} ${chip.name}`), ["failed fake.png"], "sent: the text and the file that was taken; the refused one is still in the box");
+      await inPage(() => document.querySelector("#draftFiles .chip-x").click());
+    });
+
+    await test("a paste anywhere on the page goes into the box: files become chips, text joins what is typed", async () => {
+      // A paste, as the browser would deliver one.
+      const PASTE = (files, text, on) => {
+        const data = new DataTransfer();
+        if (text) data.setData("text/plain", text);
+        files.forEach(file => data.items.add(file));
+        const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+        on.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      // As the Finder copies a file: the file itself, and its name as text.
+      const taken = await inPage((paste, files, text) => {
+        if (document.activeElement) document.activeElement.blur();
+        return new Function("return (" + paste + ")")()(files.map(([content, name, type]) => new File([content], name, { type })), text, document);
+      }, PASTE.toString(), [["%PDF-1.4 x", "from-the-clipboard.pdf", "application/pdf"]], "from-the-clipboard.pdf");
+      equal(taken, true, "the page takes the paste: the file's name is not dropped into the box as text");
+      await main.waitFor(SETTLED(1), 15_000);
+      await main.waitFor('!!document.querySelector("#draftFiles .chip svg")', 5_000); // the marks are drawn a frame later
+      same(await inPage(BOX), { text: "", chips: [{ state: "ready", name: "from-the-clipboard.pdf", said: "10 B", mark: "book-open" }], send: false, said: "Send" }, "the file is a chip in the box");
+
+      await inPage((paste, text) => {
+        if (document.activeElement) document.activeElement.blur();
+        return new Function("return (" + paste + ")")()([], text, document);
+      }, PASTE.toString(), "pasted text, nothing focused");
+      equal(await inPage(BOX).then(box => box.text), "pasted text, nothing focused", "plain text pasted with nothing focused goes into the box");
+
+      // What the browser then does with the paste is the browser's — a made event is not trusted enough for it to insert the text, only that the page left the paste alone can be seen.
+      const elsewhere = await inPage((paste, text) => {
+        document.getElementById("search").focus();
+        const prevented = new Function("return (" + paste + ")")()([], text, document.activeElement);
+        document.getElementById("search").blur();
+        return `${prevented}`;
+      }, PASTE.toString(), "for the search box");
+      equal(elsewhere, "false", "a paste into another field is that field's own: the page leaves it to the browser");
+      equal(await inPage(BOX).then(box => box.text), "pasted text, nothing focused", "and the box is none the wiser");
+
+      await inPage(() => {
+        removeFile(0);
+        document.getElementById("msg").value = "";
+        document.getElementById("msg").dispatchEvent(new Event("input", { bubbles: true }));
+      });
     });
 
     await test("a note is one line in the list until its row is unfolded — then its line breaks are kept: plain, with markup in it, CRLF, a bare CR", async () => {

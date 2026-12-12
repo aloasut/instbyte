@@ -81,23 +81,24 @@
           <button class="add-channel-mobile" id="addChannelBtn" type="button" title="New channel">+</button>
         </div>
 
-        <div class="composer">
-          <textarea id="msg" rows="1" placeholder="Type message or paste link"
+        <!-- The box: what is typed and pasted waits here — files as small
+             chips, each already on the server — until it is sent, as one entry. -->
+        <div class="composer" id="composerBox">
+          <div class="composer-files" id="draftFiles"></div>
+          <textarea id="msg" placeholder="Type a note, or paste text and files" aria-label="Message"
             onkeydown="handleEnter(event)"></textarea>
-          <button onclick="sendText()" class="send-btn" type="button">Send</button>
-          <input type="file" id="fileInput" hidden multiple>
-          <button onclick="fileInput.click()" class="ghost-btn" type="button">Upload</button>
-          <button id="startBroadcastBtn" onclick="startBroadcast()" class="ghost-btn broadcast-start-btn" type="button"
-            title="Broadcast: share your screen live with everyone on this page"><i
-              data-lucide="screen-share"></i><span>Broadcast</span></button>
-        </div>
-        <div class="composer-hint">Enter sends · Shift + Enter starts a new line · Drop files anywhere to upload</div>
-        <div id="uploadStatus" class="upload-status" style="display:none">
-          <div id="uploadText">Uploading...</div>
-          <div class="upload-track">
-            <div id="uploadBar" class="upload-bar"></div>
+          <div class="composer-bar">
+            <button id="attachBtn" class="icon-btn attach-btn" type="button" title="Attach files"><i
+                data-lucide="paperclip"></i></button>
+            <button id="startBroadcastBtn" onclick="startBroadcast()" class="ghost-btn broadcast-start-btn" type="button"
+              title="Broadcast: share your screen live with everyone on this page"><i
+                data-lucide="screen-share"></i><span>Broadcast</span></button>
+            <button id="sendBtn" onclick="sendText()" class="send-btn" type="button" title="Send" disabled><i
+                data-lucide="arrow-up"></i></button>
           </div>
+          <input type="file" id="fileInput" hidden multiple>
         </div>
+        <div class="composer-hint">Enter sends · Shift + Enter for a new line · Files pasted or dropped wait here until sent</div>
 
         <!-- Which day from the timeline is on show, and the way back to the newest. -->
         <div class="range-bar" id="rangeBar" hidden>

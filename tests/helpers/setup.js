@@ -60,7 +60,8 @@ const SCHEMA = `
     pinned     INTEGER DEFAULT 0,
     created_at INTEGER,
     title      TEXT    DEFAULT '',
-    edited_at  INTEGER DEFAULT NULL
+    edited_at  INTEGER DEFAULT NULL,
+    group_id   TEXT DEFAULT NULL
   );
 
   CREATE TABLE channels (
@@ -128,6 +129,8 @@ export async function resetDb() {
   // Uploads and text mirrors written by an earlier test must not leak into
   // the next one — the DB is empty again, so the disk should be too.
   clearUploadsDir()
+  // Nor what was pasted into a box and never sent.
+  fs.rmSync(path.join(process.env.INSTBYTE_DATA, '.tmp'), { recursive: true, force: true })
 }
 
 // Remove everything inside the isolated uploads dir, keeping the dir itself.
@@ -169,14 +172,15 @@ export function insertItem(fields) {
     pinned = 0,
     created_at = Date.now(),
     title = '',
-    edited_at = null
+    edited_at = null,
+    group_id = null
   } = fields
 
   return new Promise((resolve, reject) => {
     _db.run(
-      `INSERT INTO items (type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at],
+      `INSERT INTO items (type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id],
       function (err) { err ? reject(err) : resolve(this.lastID) }
     )
   })

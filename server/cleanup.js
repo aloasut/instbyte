@@ -12,10 +12,13 @@ function purgeExpired() {
     const cutoff = Date.now() - config.storage.retention;
 
     // Only what finds the files, and they go in batches: a night's worth of
-    // expired items must not hold the server up while it is done.
+    // expired items must not hold the server up while it is done. An entry
+    // goes as a whole: what expired takes the files it was sent with.
     db.all(
-      `SELECT id, file_path, filename FROM items WHERE created_at < ? AND pinned = 0`,
-      [cutoff],
+      `SELECT id, file_path, filename FROM items
+       WHERE pinned = 0 AND (created_at < ? OR group_id IN
+         (SELECT group_id FROM items WHERE created_at < ? AND pinned = 0 AND group_id IS NOT NULL))`,
+      [cutoff, cutoff],
       (err, rows) => {
         if (err || !rows) return resolve();
         storage.deleteStoredFiles(rows).then(() => {
@@ -23,6 +26,8 @@ function purgeExpired() {
             db.run(`DELETE FROM items WHERE id=?`, [item.id]);
             seenBy.delete(item.id); // drop stale in-memory seen tracking
           });
+          // Pasted into a box and never sent: old enough to go as well.
+          storage.purgeStaged(cutoff);
           resolve();
         });
       }

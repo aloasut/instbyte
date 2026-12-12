@@ -724,13 +724,14 @@ html.in-desktop .settings-btn {
 
 /* ============================================================
    COMPOSER
-   One box: the line that grows beside the buttons.
+   The box, as a chat has it: what is typed, and what is pasted —
+   files as chips over the text — waits here until it is sent.
    ============================================================ */
 .composer {
     display: flex;
-    align-items: flex-end;
+    flex-direction: column;
     gap: 6px;
-    padding: 6px;
+    padding: 8px 8px 6px;
     border: 1px solid var(--line);
     border-radius: var(--radius-l);
     background: var(--surface);
@@ -742,19 +743,111 @@ html.in-desktop .settings-btn {
     border-color: var(--line-strong);
 }
 
-.composer textarea {
-    flex: 1 1 auto;
+/* The files waiting to be sent with the note: one chip for each. */
+.composer-files {
+    display: none;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.composer-files.has-files {
+    display: flex;
+}
+
+.chip {
+    --tone: var(--ink-2);
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: min(280px, 100%);
+    height: 28px;
+    padding: 0 3px 0 9px;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 12px;
+}
+
+.chip svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--tone);
+    stroke-width: 1.75;
+}
+
+.chip-name {
     min-width: 0;
-    height: 30px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chip-size {
+    flex: none;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+}
+
+.chip-x {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ink-3);
+}
+
+.chip-x:hover {
+    background: var(--surface-3);
+    color: var(--ink);
+}
+
+.chip-x svg {
+    width: 12px;
+    height: 12px;
+    color: inherit;
+}
+
+/* On its way to the server: a line along the bottom edge says how far. */
+.chip.uploading::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: var(--progress, 0%);
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    transition: width 0.2s ease;
+}
+
+/* Not taken: said in red, and tried again when the chip is pressed. */
+.chip.failed {
+    --tone: var(--danger);
+    border-color: var(--danger);
+    color: var(--danger);
+    cursor: pointer;
+}
+
+/* Three lines to begin with — 3 × 20px of text and its padding; as tall as
+   its text after that. */
+.composer textarea {
+    width: 100%;
+    min-height: 68px;
     margin: 0;
-    padding: 5px 8px;
+    padding: 4px 8px;
     border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--ink);
     font: inherit;
     font-size: 14px;
-    /* One line as tall as the Send button beside it. */
     line-height: 20px;
     resize: none;
     overflow: hidden;
@@ -762,11 +855,55 @@ html.in-desktop .settings-btn {
 
 .composer textarea:focus {
     outline: none;
-    background: var(--surface-2);
 }
 
 .composer textarea::placeholder {
     color: var(--ink-3);
+}
+
+/* Under the text: what can go into the box, and the way out of it. */
+.composer-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.composer-bar .broadcast-start-btn {
+    margin-left: 2px;
+}
+
+.attach-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    color: var(--ink-2);
+}
+
+.attach-btn svg {
+    width: 17px;
+    height: 17px;
+}
+
+.send-btn {
+    flex: none;
+    width: 32px;
+    height: 32px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+}
+
+.send-btn:disabled {
+    background: var(--surface-3);
+    color: var(--ink-3);
+    cursor: default;
+}
+
+.send-btn svg {
+    width: 17px;
+    height: 17px;
+    stroke-width: 2.25;
 }
 
 .composer-hint {
@@ -774,33 +911,6 @@ html.in-desktop .settings-btn {
     font-size: 12px;
     color: var(--ink-3);
 }
-
-.upload-status {
-    margin-top: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-m);
-    background: var(--surface);
-    color: var(--ink-2);
-    font-size: 13px;
-}
-
-.upload-track {
-    height: 4px;
-    margin-top: 8px;
-    border-radius: 2px;
-    background: var(--surface-3);
-    overflow: hidden;
-}
-
-.upload-bar {
-    width: 0;
-    height: 100%;
-    border-radius: 2px;
-    background: var(--accent);
-    transition: width 0.2s ease;
-}
-
 
 /* ============================================================
    THE DAY ON SHOW
@@ -1164,6 +1274,93 @@ html.in-desktop .settings-btn {
     color: var(--ink-3);
 }
 
+
+/* The files an entry came with, on its folded row: a small mark for each
+   — the first is the row's own thumb — and, unfolded, a line in its body. */
+.entry-files {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    color: var(--ink-3);
+}
+
+.entry-files[hidden],
+.item.expanded .entry-files {
+    display: none;
+}
+
+.entry-files svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.75;
+}
+
+.entry-more {
+    margin-left: 3px;
+    font-size: 11px;
+    line-height: 1;
+}
+
+.file-block {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 8px;
+    padding: 6px 6px 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-m);
+    background: var(--surface);
+}
+
+.file-glyph {
+    flex: none;
+    display: inline-flex;
+    color: var(--ink-2);
+}
+
+.file-glyph svg {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.75;
+}
+
+.file-block a {
+    flex: 1 1 120px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    text-decoration: none;
+}
+
+.file-block a:hover {
+    color: var(--link);
+    text-decoration: underline;
+}
+
+.file-block .icon-btn {
+    width: 24px;
+    height: 24px;
+}
+
+/* Inside the body a panel is already under the row's text. */
+.item-body .preview-panel {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+/* A picture and its line belong together; the next file is a step away. */
+.item-body img+.file-block {
+    margin-top: 4px;
+}
+
+.item-body .file-block+img,
+.item-body img+img,
+.item-body .preview-panel+img,
+.item-body .preview-panel+.file-block {
+    margin-top: 10px;
+}
 
 /* SIZE TAGS */
 .size-tag {
@@ -2272,16 +2469,15 @@ pre.has-lang-badge {
         line-height: 1;
     }
 
-    .composer {
-        flex-wrap: wrap;
-    }
-
+    /* The box keeps its row of buttons; the text gives way to two lines. */
     .composer textarea {
-        flex: 1 1 100%;
+        min-height: 48px;
     }
 
-    .composer button {
-        flex: 1 1 auto;
+    .attach-btn,
+    .send-btn {
+        width: 30px;
+        height: 30px;
     }
 
     .item {
