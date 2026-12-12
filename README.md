@@ -18,31 +18,33 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<img src="docs/screenshots/hero.webp" alt="The Instbyte app on a Mac. A timeline of days sits on the left; notes and files are listed as one-line rows; one note is unfolded and shows its Markdown.">
+<img src="docs/screenshots/hero.webp" alt="The Instbyte app on a Mac. A timeline of days sits on the left. A box to type in sits above the list; below it, one record is unfolded: a note, the picture sent with it, and two files.">
 
 ## It is a local app
 
 Instbyte is a Mac app you double-click. The server is part of the app and runs on your Mac, in the background. There is no account, and no cloud service in between.
 
-- **Your data is a folder.** Notes, files and the index live in a directory you pick — `~/Documents/Instbyte` by default. Copy it to back it up, delete it to forget it: nothing is kept anywhere else. Every note is also written to disk as a Markdown file, next to the uploads.
-- **The main window is the whole app.** Type, paste or drop something and it is shared. Close the window and the server keeps running from the menu bar; `⌘Q` stops it.
+- **Your data is a folder.** Notes, files and the index live in a directory you pick — `~/Documents/Instbyte` by default. Copy it to back it up, delete it to forget it: nothing is kept anywhere else. Every note is also written to disk as a Markdown file, next to the uploads; the files sent with it are links in that file.
+- **The main window is the whole app.** Type, paste or drop into the box, then send: it is shared. Close the window and the server keeps running from the menu bar; `⌘Q` stops it.
 - **Other devices need only a browser.** Nothing to install, nothing to pair.
 
 ## Any device on the network can join
 
-<img src="docs/screenshots/lan.webp" alt="The Instbyte window with the Join card open — a QR code and the address http://192.168.1.8:3000 — and, on a phone beside it, the same list.">
+<img src="docs/screenshots/lan.webp" alt="The Instbyte window with the Join card open — a QR code and the address http://192.168.1.8:3000 — two files waiting in the box above the list, and, on a phone beside it, the same list.">
 
 On the same network, any device opens one address in its browser, or scans the code under **Join**.
 
 1. Open Instbyte on a Mac. The first time, macOS may ask whether it may reach the local network and accept incoming connections: choose **Allow**.
 2. On another device, scan the QR code or open the address shown — `http://192.168.1.8:3000`, for instance.
-3. Paste something. It appears on every open page at once.
+3. Type or paste something into the box, then send it. It appears on every open page at once.
 
 Phones and tablets get a layout of their own and can be added to the home screen like an app. Devices do have to be able to reach each other: a guest network, or a router with client isolation turned on, keeps them apart.
 
 ## What you can do
 
+- **A box, as a chat has it.** Type a note; paste or drop files and pictures anywhere on the page, and each waits in the box as a small chip. Nothing is shared until you send — and send waits for a file that is still arriving. What is in the box is still there after the page reloads; take a chip out to drop that file.
 - **One line each.** A note shows its first line, a file its name and size, so a long history stays scannable. A click unfolds the whole of it.
+- **A note and the files sent with it are one record.** Folded, it is one line: the note's first line and a small icon for each file. Unfolded, it shows the whole record: the note (as Markdown when it is written that way), its pictures, and a line for each file that opens or previews it. Deleting, pinning or moving it takes the whole record.
 - **A timeline of days.** Every day that has items, under its month. A click brings a whole day into the list; **Latest** goes back to the newest items. On a narrow screen the timeline is a drawer behind the clock icon.
 - **Read it in place.** Markdown, syntax-highlighted code, images, video, audio, PDFs and text files open in the page, with nothing to download first.
 - **Find it again.** Full-text search across all channels. Channels in any language, with optional titles. Pinned items survive *Clear channel* and automatic cleanup.
@@ -51,11 +53,11 @@ Phones and tablets get a layout of their own and can be added to the home screen
 - **Broadcast your screen**, live, to everyone who has the page open.
 - **See who is there.** How many devices are connected, and how many have read an item.
 
-<img src="docs/screenshots/day.webp" alt="A day opened from the timeline — Thursday, 10 December 2026, with twelve items — the first of them unfolded to show highlighted TypeScript code.">
+<img src="docs/screenshots/day.webp" alt="A day opened from the timeline — Friday, 11 December 2026, with twelve items — the first of them unfolded to show highlighted TypeScript code.">
 
 ## Dark mode
 
-<img src="docs/screenshots/dark.webp" alt="The Instbyte window in dark mode, with the same list.">
+<img src="docs/screenshots/dark.webp" alt="The Instbyte window in dark mode, with the same record unfolded: its note, picture and files.">
 
 It follows the system. The button in the header sets it by hand.
 
@@ -118,13 +120,14 @@ Data and settings live in the folder you run it from. For a passphrase, retentio
 ├── db.sqlite               index of every item
 ├── instbyte.config.json    sharing settings
 ├── .runtime.json           address of the running server
+├── .tmp/                   files in the box, waiting to be sent
 └── uploads/
     └── 2026/12/
         ├── 1765432101234-a1b2c3-report.pdf        an uploaded file
         └── instbyte-20261211-101500-42-notes.md   a note, with a header
 ```
 
-Files are filed by year and month. Files in `uploads/` that Instbyte did not write are never touched.
+Files are filed by year and month. Files in `uploads/` that Instbyte did not write are never touched. A file pasted or dropped into the box is written to `.tmp/` at once, and moved into `uploads/` when it is sent.
 
 ## How it works
 
@@ -155,7 +158,7 @@ The main window shows the web UI from `http://localhost:<port>`. Every other dev
 |---|---|
 | `Enter` | Send. `Shift + Enter` starts a new line |
 | `Ctrl/Cmd + Enter` | Send |
-| `Ctrl/Cmd + K` | Jump to the input |
+| `Ctrl/Cmd + K` | Jump to the box |
 | `/` | Search, outside text fields |
 | `Enter` or `Space` on a row | Unfold it, or fold it |
 | `Ctrl/Cmd + C` | Copy the unfolded note, when nothing is selected |
@@ -166,6 +169,7 @@ The main window shows the web UI from `http://localhost:<port>`. Every other dev
 
 - **It is plain HTTP, for a network you trust.** Notes and files go only between your Mac and the devices that connect to it. To reach it from outside, put it behind a reverse proxy — see the [Deployment Guide](docs/deployment.md#reverse-proxy).
 - **Broadcast opens your browser.** The app's own window cannot capture a screen, so **Broadcast** opens the page at `http://localhost:<port>` in your default browser, where it can. Everyone else watches from their browser.
+- **A file in the box is already on your Mac.** The browser does not keep it: a pasted or dropped file goes to `.tmp/` in the data folder at once, and into `uploads/` only when it is sent, so nothing is shared before you send. A chip taken out of the box deletes its file. One left in a box that is never sent goes with the next cleanup, after the retention time. The box is remembered by the browser it was typed in: a reload loses nothing, but a draft does not show on other devices.
 - **Broadcast uses a public STUN server** by default, to find its way across subnets. On a network with no way out, set the ICE servers to `[]` under 高级.
 - **Built and tested on macOS 26 with Apple Silicon.** The bundle declares macOS 11 or later. Intel needs an `x86_64` build of the bundled server.
 - **The page has no bridge into the app.** It is served to every device on the network, so it is given none: what it can do is follow a link such as `instbyte://settings`, which the app answers and never navigates to.

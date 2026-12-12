@@ -79,11 +79,14 @@ Everything the server persists lives in the folder you chose:
 ├── instbyte.config.json    sharing settings
 ├── .runtime.json           address of the running server
 ├── branding/               a custom logo, when one was chosen
+├── .tmp/                   files put in the box, waiting to be sent
 └── uploads/
     └── 2026/12/
         ├── 1765432101234-a1b2c3-report.pdf       uploaded file
         └── instbyte-20261211-101500-42-notes.md  text item
 ```
+
+A file put in the box is written to `.tmp/` the moment it is pasted or dropped — the browser keeps nothing of it — and moved into `uploads/` when the entry is sent. One taken back out of the box is deleted at once; one never sent goes with the next cleanup, by the same retention time.
 
 To move to another folder: **常规 → 数据目录 → 更改…**. The existing content can be copied over; the old folder is left in place as a backup.
 
@@ -143,13 +146,15 @@ npm run desktop:test -- boundaries # one round
 
 The rounds live in `desktop/test/`. Each one starts the app — or just its server — on a throwaway HOME, so real settings and data are never touched. The app's windows appear on screen while a round runs; they have to, to be real. A clean run removes its HOMEs; a failed one keeps them, each with its `server.log`.
 
+No round runs while another Instbyte is open: the script stops before the first round and says so. The app keeps to one instance, so a launch of the test's own would only reach that one — and its server is not a test's to touch. A round finds the servers it acts on as the children of the app it started itself, never by name.
+
 | Round | What it asks of it |
 |---|---|
 | `smoke` | The shell: first run, quit and reopen, a port that is taken, a server that crashes, files it cannot make sense of, start and stop in quick succession |
 | `boundaries` | The server over HTTP and websockets: values of the wrong type, messages that used to take it down, names in any script, search wildcards, size limits, the rate limit, a passphrase, config that makes no sense |
 | `preview` | The web UI in the real app window (WebKit): a 400-megapixel picture, files that lie or did not finish, text in other encodings, notes with markup in them, 5 MB of text, every preview button |
 | `volume` | A data directory with a history: 4,000 notes (200 of them 100 KB), 200 files, mirrors missing or out of date, orphans — coming up on it, listing, search, edits, clearing the channel |
-| `compose` | Typing in the app window: the box grows with the text, Enter sends and Shift+Enter starts a new line, notes keep their line breaks once their row is unfolded, "+" for a channel asks in the page (the webview answers `window.prompt` with null), what cannot be undone asks first; the Join button's card says how another device joins and the page has no box for it; inside the app the gear opens the settings window; Broadcast says what it is before anything is shared — in the app it offers a browser, elsewhere it asks for the screen |
+| `compose` | Typing in the app window: the box grows with the text, Enter sends and Shift+Enter starts a new line; a file put in the box waits there — on the server, in its `.tmp` — and nothing is shared until Send, which sends the text and the files as one entry: one row in the list, one document on disk; what is in the box outlives a reload; a file taken back out of the box is gone from the server too; nothing is sent while a file is still on its way up; a file the server will not take stays on its chip, and the rest is sent without it; a paste anywhere on the page goes into the box; notes keep their line breaks once their row is unfolded, "+" for a channel asks in the page (the webview answers `window.prompt` with null), what cannot be undone asks first; the Join button's card says how another device joins and the page has no box for it; inside the app the gear opens the settings window; Broadcast says what it is before anything is shared — in the app it offers a browser, elsewhere it asks for the screen |
 | `timeline` | The timeline beside the list and rows of one line, in the real app window: notes on thirty-three days across a year and a half are listed newest first under their months, an entry brings its whole day into the list, the day on top of the window is the one marked while the list scrolls and the timeline follows along, a month folds away; a row unfolds on a click and folds on a click anywhere else; a copy — button, click on the open note, ⌘C — gives the text as it was shared |
 | `lifecycle` | The system talking to the app: the Dock icon clicked, ⌘Q, a quit from outside (as from the Dock's menu) — with the window shown, closed, the settings open, on first run — and an app that has outlived the process that launched it. Every one ends with the server gone and the port free |
 | `packaged` | Not one of the default rounds: `npm run desktop:test -- packaged` runs the release bundle from `npm run desktop:build` as it is handed over — complete, signed, serving, no test hook in it |
