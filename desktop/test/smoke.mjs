@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { binaryPath, ROOT } from "./harness.mjs";
 import {
   check,
+  childServers,
   diagnose,
   equal,
   existsSync,
@@ -25,6 +26,7 @@ import {
   seedSettings,
   serverLog,
   sidecars,
+  stillRunning,
   sleep,
   tempHome,
   test,
@@ -185,7 +187,8 @@ export async function run() {
   });
 
   await test("a server that crashes is restarted on the same port", async () => {
-    const [server] = sidecars();
+    const [server] = childServers(session.pid);
+    check(server, "the app has a server of its own");
     process.kill(server.pid, "SIGKILL");
     const failed = await session.waitStatus(status => status.state === "failed", 10_000);
     check(failed.retrying === true, `gave up instead of retrying: ${JSON.stringify(failed)}`);
@@ -199,10 +202,11 @@ export async function run() {
   });
 
   await test("killing the app does not leave a server behind", async () => {
+    const orphans = childServers(session.pid).map(proc => proc.pid);
     process.kill(session.pid, "SIGKILL");
     await session.exited;
     await sleep(3_500);
-    equal(sidecars().length, 0, "the server noticed and exited on its own");
+    equal(stillRunning(orphans), 0, "the server noticed and exited on its own");
     check(!(await portOpen(PORT)), "the port is free");
   });
   await session.dispose();

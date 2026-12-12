@@ -72,12 +72,12 @@ async function serving(child, limit = 60_000) {
   return { up: false };
 }
 
-/** Until no server process is left, or `limit` has passed. */
-async function serversLeft(limit) {
-  let left = sidecars().length;
+/** Until no server of `own()` is left, or `limit` has passed. */
+async function serversLeft(limit, own) {
+  let left = own().length;
   for (let waited = 0; waited < limit && left; waited += 250) {
     await sleep(250);
-    left = sidecars().length;
+    left = own().length;
   }
   return left;
 }
@@ -92,6 +92,16 @@ export async function run() {
 
   let child = null;
   let home = null;
+  // The servers of the app this round launched: its children, and — once it
+  // is gone — the ones known by pid before it went. Never by name alone: an
+  // Instbyte somebody really uses has a server too, and it is not this
+  // test's to touch.
+  const serverPids = new Set();
+  const ownServers = () => {
+    const own = sidecars().filter(proc => proc.ppid === child?.pid || serverPids.has(proc.pid));
+    for (const proc of own) serverPids.add(proc.pid);
+    return own;
+  };
   const output = () => (child?.output || "").split("\n").filter(line => line.trim() && !/IMKCFRunLoop/.test(line));
   diagnose(() => {
     if (!child) return;
@@ -167,7 +177,7 @@ export async function run() {
     await test("it starts a server on the port it was given, and serves the UI from its own files", async () => {
       const up = await serving(child);
       check(up.up, `serving /health after ${up.after ?? "-"} ms`, JSON.stringify(up.exit || {}));
-      const servers = sidecars();
+      const servers = ownServers();
       equal(servers.length, 1, "one server process");
       equal(servers[0]?.ppid, child.pid, "started by the app, running the bundled runtime", servers[0]?.command.slice(0, 110));
       // The shell watches the server's /health itself; its word comes a moment
@@ -201,13 +211,14 @@ export async function run() {
     });
 
     await test("a server that is killed is brought back, as in the debug build", async () => {
-      const [server] = sidecars();
+      const [server] = ownServers();
+      check(server, "the app this round launched has a server of its own");
       process.kill(server.pid, "SIGKILL");
       const started = Date.now();
       await sleep(1_200);
       const up = await serving(child, 30_000);
       check(up.up, `serving again after ${Date.now() - started} ms`);
-      equal(sidecars().length, 1, "one server process again");
+      equal(ownServers().length, 1, "one server process again");
       check(/服务意外退出/.test(serverLog(home)), "the crash is in the log");
       const channels = await httpJson(`http://127.0.0.1:${PORT}/channels`);
       check(JSON.stringify(channels.body).includes(CHANNEL), "what was put there survived the crash");
@@ -216,7 +227,7 @@ export async function run() {
     await test("killing the app leaves no server behind", async () => {
       const exit = await endApp("SIGKILL", 5_000);
       check(exit.code !== "still running", "the app is gone");
-      equal(await serversLeft(10_000), 0, "the server noticed, and left on its own");
+      equal(await serversLeft(10_000, ownServers), 0, "the server noticed, and left on its own");
       check(!(await portOpen(PORT)), "the port is free");
     });
 
@@ -227,7 +238,7 @@ export async function run() {
       await quitFromOutside(child.pid);
       const exit = await Promise.race([child.gone, sleep(15_000).then(() => ({ code: "still running" }))]);
       equal(JSON.stringify(exit), JSON.stringify({ code: 0, signal: null }), "exit code 0");
-      equal(await serversLeft(10_000), 0, "no server left");
+      equal(await serversLeft(10_000, ownServers), 0, "no server left");
       check(!(await portOpen(PORT)), "the port is free");
       equal(crashReports(since), [], "no crash report");
     });
@@ -240,11 +251,11 @@ export async function run() {
       check(JSON.stringify(channels.body).includes(CHANNEL), "the channel made before is still there", JSON.stringify(channels.body).slice(0, 90));
       const exit = await endApp("SIGKILL", 5_000);
       check(exit.code !== "still running", "the app is gone");
-      equal(await serversLeft(10_000), 0, "and so is its server");
+      equal(await serversLeft(10_000, ownServers), 0, "and so is its server");
     });
   } finally {
     await endApp("SIGKILL", 3_000);
-    for (const proc of sidecars()) {
+    for (const proc of ownServers()) {
       try {
         process.kill(proc.pid, "SIGKILL");
       } catch {

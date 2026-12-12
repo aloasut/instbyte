@@ -291,6 +291,32 @@ export function sidecars() {
   return processes().filter(proc => /instbyte-server/.test(proc.command) && /sidecar\.js/.test(proc.command));
 }
 
+/** The servers an app of these tests started: the server processes that are
+ *  its children. By owner, never by name alone — an Instbyte somebody really
+ *  uses has a server too, and it is not a test's to touch. */
+export function childServers(appPid) {
+  return sidecars().filter(proc => proc.ppid === appPid);
+}
+
+/** How many of these processes, known by pid, are still around. */
+export function stillRunning(pids) {
+  return processes().filter(proc => pids.includes(proc.pid)).length;
+}
+
+/** An Instbyte somebody may really be using: the app, run from anywhere but
+ *  the debug binary these rounds launch. Empty when there is none. */
+export function instbyteInUse() {
+  let debug;
+  try {
+    debug = binaryPath();
+  } catch {
+    debug = null; // no debug build to tell apart: every app running is somebody's
+  }
+  return processes()
+    .map(proc => ({ ...proc, program: proc.command.trim().split(/\s+/)[0] }))
+    .filter(proc => /instbyte-desktop$/.test(proc.program) && proc.program !== debug);
+}
+
 // When each process started, as `ps` prints it: "Tue Nov 24 21:51:57 2026".
 function processesWithStart() {
   const out = execFileSync("ps", ["-axo", "pid=,rss=,lstart=,command="], { maxBuffer: 64 << 20 }).toString();
@@ -783,11 +809,16 @@ export class Session {
   }
 
   async kill() {
-    if (this.child && this.child.exitCode === null && !this.child.signalCode) {
+    // Its servers, known by pid before it goes: once it has, they are no
+    // longer its children. Another Instbyte's server is never among them.
+    const alive = this.child && this.child.exitCode === null && !this.child.signalCode;
+    const orphans = alive ? childServers(this.child.pid).map(proc => proc.pid) : [];
+    if (alive) {
       this.child.kill("SIGKILL");
       await Promise.race([this.exited, sleep(5_000)]);
     }
     for (const proc of sidecars()) {
+      if (!orphans.includes(proc.pid)) continue;
       try {
         process.kill(proc.pid, "SIGKILL");
       } catch {

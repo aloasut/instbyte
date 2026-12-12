@@ -12,12 +12,26 @@
  * Rounds live in desktop/test/*.mjs. Each one starts the app on a throwaway
  * HOME, so real settings and data are never touched. Windows appear on screen
  * while a round runs — they have to, to be real.
+ *
+ * No round runs while another Instbyte is open. The app keeps to one instance:
+ * a launch of the test's own would only reach that one, and its server is not
+ * a test's to touch — so the script stops before the first round and says so.
  */
 
-import { killLeftovers, removeTempHomes, roundFailed, summary, tempHomes } from "../desktop/test/harness.mjs";
+import { instbyteInUse, killLeftovers, removeTempHomes, roundFailed, summary, tempHomes } from "../desktop/test/harness.mjs";
 
 const wanted = process.argv.slice(2);
 const rounds = wanted.length ? wanted : ["smoke", "boundaries", "preview", "volume", "compose", "timeline", "lifecycle"];
+
+// What a crashed round left of the debug build goes first.
+killLeftovers();
+
+const inUse = instbyteInUse();
+if (inUse.length) {
+  console.error("Not running: an Instbyte that is not this test's is open. Quit it first.");
+  for (const proc of inUse) console.error("  " + proc.command);
+  process.exit(2);
+}
 
 try {
   for (const name of rounds) {
