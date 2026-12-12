@@ -67,11 +67,11 @@ The settings window is in Chinese. The gear at the top right of the main window 
 
 | Tab | What it covers |
 |---|---|
-| 常规 · General | Server on or off, its address on the network, the port, the data directory, start at login, keep running after the window is closed |
-| 共享 · Sharing | An access passphrase, how long items are kept (24 hours by default; up to 30 days, or never), the maximum file size (2 GB) |
-| 外观 · Branding | Name, primary colour, logo |
-| 高级 · Advanced | The WebRTC ICE servers, and the config file as JSON |
-| 关于 · About | Versions |
+| 常规<br>General | Server on or off, its address on the network, the port, the data directory, start at login, keep running after the window is closed |
+| 共享<br>Sharing | An access passphrase, how long items are kept (24 hours by default; up to 30 days, or never), the maximum file size (2 GB) |
+| 外观<br>Branding | Name, primary colour, logo |
+| 高级<br>Advanced | The WebRTC ICE servers, and the config file as JSON |
+| 关于<br>About | Versions |
 
 ## Get the app
 
