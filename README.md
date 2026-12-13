@@ -49,13 +49,15 @@ Phones and tablets get a layout of their own and can be added to the home screen
 - **Read it in place.** Markdown, syntax-highlighted code, images, video, audio, PDFs and text files open in the page, with nothing to download first.
 - **Find it again.** Full-text search across all channels. Channels in any language, with optional titles. Pinned items survive *Clear channel* and automatic cleanup.
 - **Share from the terminal as well.** `instbyte send` and `instbyte watch` reach the app's server with `--server http://localhost:<port>`.
-- **Change your mind.** The delete icon sends a record to the trash, not away: undo it from the line at the bottom for a few seconds, or open the trash — the button at the end of the channel bar, with a count — to look at what is in there, copy it, or put it back. A note can also be edited where it lies.
+- **Change your mind.** The delete icon sends a record to the trash, not away: undo it from the line at the bottom for a few seconds, or open the trash — the button at the end of the channel bar, with a count — to look at what is in there, copy it, or put it back. A note is changed where it lies: its pencil opens it as a box in its row, and what you type is saved as you type it — *Saved* says so underneath. Enter is done, Shift+Enter is a new line, and Esc or *Done* finish as well; nothing typed is thrown away, *Undo changes* takes the note back to what it was, and the row says *edited*, on every device.
 - **Broadcast your screen**, live, to everyone who has the page open.
 - **See who is there.** How many devices are connected, and how many have read an item.
 
 <img src="docs/screenshots/day.webp" alt="A day opened from the timeline — Friday, 11 December 2026, with twelve items — the first of them unfolded to show highlighted TypeScript code.">
 
 <img src="docs/screenshots/trash.webp" alt="The trash, opened from its button at the end of the channel bar — the count is on the button: eight deleted records, each with the channel it came from; one note unfolded, and every row with Copy and Put back. Empty trash sits above the list.">
+
+<img src="docs/screenshots/edit.webp" alt="A note changed where it lies: the pencil on its row has opened it as a box, with a second line typed in; under the box it says Saved, with Undo changes and Done — and the row is marked edited.">
 
 ## Dark mode
 

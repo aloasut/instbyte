@@ -1292,6 +1292,11 @@ body.in-trash .composer-hint {
     white-space: nowrap;
 }
 
+/* That a note was changed after it was shared. */
+.item-edited {
+    font-size: 11px;
+}
+
 .seen-count {
     display: inline-flex;
     align-items: center;
@@ -1525,13 +1530,77 @@ body.in-trash .composer-hint {
     font: inherit;
     font-size: 14px;
     line-height: 1.55;
-    resize: vertical;
+    /* As tall as its text, and no taller by hand: the next thing typed would
+       fit it again — and in a browser the grip is the one thing drawn there. */
+    resize: none;
 }
 
 .edit-textarea:focus {
     outline: none;
     border-color: var(--ink-2);
     box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+/* Under the box: what became of what is typed, and the way out. The box is
+   saved as it is typed, so nothing there has to be remembered — Done only
+   closes it. */
+.edit-box {
+    display: grid;
+    gap: 6px;
+}
+
+.edit-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+    font-size: 12px;
+    color: var(--ink-3);
+}
+
+.edit-state.is-saved {
+    color: var(--ink-2);
+}
+
+.edit-state.is-failed {
+    color: var(--danger);
+}
+
+.edit-tools {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* A button is inline-flex by default here, which is more than the browser's
+   own way with `hidden`: said for these, it holds. */
+.edit-tools [hidden] {
+    display: none;
+}
+
+.edit-quiet {
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12px;
+}
+
+.edit-quiet:hover {
+    background: var(--surface-3);
+    color: var(--ink);
+}
+
+.edit-done,
+.edit-done:hover {
+    height: 28px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
 }
 
 .item-text-large {
@@ -2560,6 +2629,13 @@ pre.has-lang-badge {
     }
 
     .trash-name {
+        display: none;
+    }
+
+    /* A box under a note: "Undo changes" is "Undo", and how the keys work is
+       not said where the keyboard has no such keys. */
+    .edit-undo-more,
+    .edit-state.is-hint {
         display: none;
     }
 

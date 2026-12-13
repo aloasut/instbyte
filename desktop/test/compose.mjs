@@ -19,6 +19,14 @@
  * "Empty trash" asks first, and then it is gone for good. Nothing is sent
  * from the trash: a paste there goes back to the list, into the box.
  *
+ * A note is changed where it lies. The pencil on a row opens the note as a
+ * box in the row, and what is typed there is saved as it is typed — a pause
+ * of half a second, no key to press — with "Saved" said under the box. Enter
+ * is done and Shift+Enter is a new line, as in the box at the bottom; Escape
+ * and Done finish too, and each keeps the last thing typed. An empty note is
+ * never saved: left empty, the note comes back as it was. A save that does
+ * not arrive is said — "Not saved" — and the box stays until it does.
+ *
  * Then what the page says about itself: the Join button's card, with how
  * another device joins; inside the desktop app, the button that brings the
  * app's settings back; and Broadcast, which says what it is before anything
@@ -310,8 +318,7 @@ export async function run() {
       await main.waitFor(SETTLED(1), 15_000);
 
       // The page goes, and comes back.
-      await main.eval("setTimeout(() => location.reload(), 50); true");
-      await main.waitHello(hello => hello.href === `http://localhost:${PORT}/`, 30_000, { signIn: false });
+      await main.reload(hello => hello.href === `http://localhost:${PORT}/`, 30_000);
       await main.waitFor(`typeof addFiles === "function" && ${SETTLED(1)} && document.getElementById("msg").value === "Still here after a reload"`, 20_000);
       same(await inPage(BOX), { text: "Still here after a reload", chips: [{ state: "ready", name: "kept.txt", said: "4 B", mark: "file-text" }], send: false, said: "Send" }, "the text is in the box, and the file is a chip again");
 
@@ -711,6 +718,212 @@ export async function run() {
         document.getElementById("msg").dispatchEvent(new Event("input", { bubbles: true }));
       });
       equal(await inPage(BOX).then(box => box.text), "", "the box is empty again");
+    });
+
+    /* ── a note is changed where it lies, and saved as it is typed ── */
+
+    // The pencil of one row, pressed: its note opens as a box in the row.
+    const EDIT_OPEN = text => {
+      const row = [...document.querySelectorAll("#items .item")].find(el => el.querySelector(".left") && el.querySelector(".left")._value === text);
+      if (!row) throw new Error(`no row on the page says "${text}"`);
+      row.querySelector('.icon-btn[title="Edit"]').click();
+      return !!row.querySelector(".edit-textarea");
+    };
+    // The box of the edit that is open: what it holds, what is said under it,
+    // and which of the ways out are on offer. Nothing, if no box is open.
+    const EDIT_BOX = () => {
+      const box = document.querySelector("#items .edit-box");
+      if (!box) return null;
+      const area = box.querySelector(".edit-textarea");
+      const foot = box.querySelector(".edit-foot");
+      const shown = selector => getComputedStyle(foot.querySelector(selector)).display !== "none";
+      return {
+        text: area.value,
+        said: foot.querySelector(".edit-state").textContent,
+        undo: shown(".edit-undo"),
+        retry: shown(".edit-retry"),
+        done: foot.querySelector(".edit-done").textContent,
+        focused: document.activeElement === area,
+      };
+    };
+    // Typed in the box.
+    const EDIT_TYPE = text => {
+      const area = document.querySelector("#items .edit-box .edit-textarea");
+      area.value += text;
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+      return area.value;
+    };
+    // The box emptied.
+    const EDIT_EMPTY = () => {
+      const area = document.querySelector("#items .edit-box .edit-textarea");
+      area.value = "";
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    // Typed, and a key at once — in one breath, before the pause that saves
+    // has had time to pass. Whether the page took the key.
+    const EDIT_THEN_KEY = (text, key, flags = {}) => {
+      const area = document.querySelector("#items .edit-box .edit-textarea");
+      if (text) {
+        area.value += text;
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...flags });
+      area.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // A button under the box, pressed.
+    const EDIT_PRESS = selector => { document.querySelector("#items .edit-box " + selector).click(); };
+    // One row, by what its note says — unfolded first, if asked.
+    const ROW = (text, unfold) => {
+      const row = [...document.querySelectorAll("#items .item")].find(el => el.querySelector(".left") && el.querySelector(".left")._value === text);
+      if (!row) return null;
+      if (unfold) expandItem(row);
+      const mark = row.querySelector(".item-edited");
+      const note = row.querySelector(".item-text, .markdown-body");
+      return {
+        open: row.classList.contains("expanded"),
+        editing: !!row.querySelector(".edit-box"),
+        note: note ? note.textContent : null,
+        edited: mark ? mark.title : null,
+        markShown: !!mark && mark.getBoundingClientRect().width > 0,
+        focused: document.activeElement === row,
+      };
+    };
+    const NO_BOX = `!document.querySelector("#items .edit-box")`;
+    const BOX_SAYS = said => `(document.querySelector("#items .edit-box .edit-state") || {}).textContent === ${JSON.stringify(said)}`;
+    // The server's word on the channel's notes: what each one says.
+    const serverNotes = async () => {
+      const { items } = await (await fetch(`http://127.0.0.1:${PORT}/items/${encodeURIComponent(where)}`)).json();
+      return items.filter(row => row.type === "text").map(row => row.content);
+    };
+    // True once the server has a note that says exactly this — within a few seconds.
+    const serverHas = async text => {
+      let seen = false;
+      for (let waited = 0; waited < 60 && !seen; waited++) {
+        seen = (await serverNotes()).includes(text);
+        if (!seen) await sleep(100);
+      }
+      return seen;
+    };
+    // The first words of every note here.
+    const editBase = "a note to put right";
+
+    await test("the pencil opens a note as a box in its row, and what is typed there is saved as it is typed — no key to press, no button to find; Enter is done", async () => {
+      await inPage(text => postText(text), editBase);
+      await main.waitFor(itemShown(editBase), 10_000);
+      equal(await inPage(EDIT_OPEN, editBase), true, "the pencil opens it");
+      same(await inPage(EDIT_BOX), { text: editBase, said: "Shift + Enter for a new line", undo: false, retry: false, done: "Done", focused: true }, "the note as it is, in a box that has the keyboard; under it, how the keys work and the way out");
+
+      const fixed = editBase + " — put right";
+      equal(await inPage(EDIT_TYPE, " — put right"), fixed, "typed — and nothing else: no key, no click");
+      equal(await serverHas(fixed), true, "after a pause, it is on the server");
+      await main.waitFor(BOX_SAYS("Saved"), 10_000);
+      same(await inPage(EDIT_BOX), { text: fixed, said: "Saved", undo: true, retry: false, done: "Done", focused: true }, "said under the box — with the way back to what it was — and the box stays where it is");
+
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "Enter is taken: it is done");
+      await main.waitFor(NO_BOX, 10_000);
+      const row = await inPage(ROW, fixed);
+      that(row && row.open && !row.editing && row.note === fixed, "the box gives way to the note as it is now, the row still unfolded", JSON.stringify(row));
+      that(row.edited && /^Edited \d/.test(row.edited) && row.markShown, "the row says that it was edited, and when", JSON.stringify(row));
+      equal(row.focused, true, "and the row has the keyboard");
+    });
+
+    await test("Shift + Enter is a new line; Escape and Done finish the edit too — and the last thing typed, even a moment before, is kept", async () => {
+      const fixed = editBase + " — put right";
+      await inPage(EDIT_OPEN, fixed);
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter", { shiftKey: true }), false, "Shift + Enter is left to the box: it makes a new line");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter", { isComposing: true }), false, "and so is the Enter that confirms an input method's word");
+      const two = fixed + "\nand a line under it";
+      await inPage(EDIT_TYPE, "\nand a line under it");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "Enter is done");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await serverHas(two), true, "the note keeps its new line");
+
+      // Typed, and out at once — before the pause that saves: kept all the same.
+      const kept = two + " — kept";
+      await inPage(EDIT_OPEN, two);
+      equal(await inPage(EDIT_THEN_KEY, " — kept", "Escape"), true, "Escape is taken: it is done, not undone");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await serverHas(kept), true, "and what was typed a moment before is on the server");
+      equal(await inPage(ROW, kept).then(row => row.note), kept, "and in the row");
+
+      const byDone = kept + ", by Done";
+      await inPage(EDIT_OPEN, kept);
+      await inPage(EDIT_TYPE, ", by Done");
+      await inPage(EDIT_PRESS, ".edit-done");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await serverHas(byDone), true, "Done closes the box with what was typed");
+      equal(await inPage(ROW, byDone).then(row => row.note), byDone, "and the row shows it");
+    });
+
+    await test("Undo changes puts the note back as it was when the pencil was used — and that is saved too", async () => {
+      const byDone = editBase + " — put right\nand a line under it — kept, by Done";
+      await inPage(EDIT_OPEN, byDone);
+      await inPage(EDIT_TYPE, " and a mistake");
+      equal(await serverHas(byDone + " and a mistake"), true, "changed, and saved");
+      equal(await inPage(EDIT_BOX).then(box => box.undo), true, "and the way back is on offer");
+      await inPage(EDIT_PRESS, ".edit-undo");
+      equal(await serverHas(byDone), true, "pressed: the server has what it had when the pencil was used");
+      await main.waitFor(BOX_SAYS("Shift + Enter for a new line"), 10_000);
+      same(await inPage(EDIT_BOX), { text: byDone, said: "Shift + Enter for a new line", undo: false, retry: false, done: "Done", focused: true }, "the box is as it was when it opened, and stays open");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "and Enter is done");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await inPage(ROW, byDone).then(row => row.note), byDone, "the row shows the note as it was");
+    });
+
+    await test("emptied, the box saves nothing — an empty note is not a note — and on the way out the note is as it was when the pencil was used", async () => {
+      const byDone = editBase + " — put right\nand a line under it — kept, by Done";
+      await inPage(EDIT_OPEN, byDone);
+      const wrong = byDone + " and then all of it gone";
+      await inPage(EDIT_TYPE, " and then all of it gone");
+      equal(await serverHas(wrong), true, "changed, and saved");
+      await inPage(EDIT_EMPTY);
+      equal(await inPage(EDIT_BOX).then(box => box.said), "A note can’t be empty", "said under the box");
+      await sleep(1200); // a pause in the typing, long enough to have saved anything else
+      same(await inPage(EDIT_BOX), { text: "", said: "A note can’t be empty", undo: true, retry: false, done: "Done", focused: true }, "still empty, still open");
+      equal((await serverNotes()).includes(wrong), true, "and nothing empty went to the server: it still has what it had");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "Enter is done");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await serverHas(byDone), true, "the note is as it was when the pencil was used");
+      equal(await inPage(ROW, byDone).then(row => row.note), byDone, "and the row shows it");
+    });
+
+    await test("a save that does not arrive is said — Not saved, with Try again — the box stays open with what was typed, even on the way out", async () => {
+      const byDone = editBase + " — put right\nand a line under it — kept, by Done";
+      await inPage(() => {
+        window.__realFetch = window.fetch;
+        // The wire is stood in for: every change of a note is refused.
+        window.fetch = (input, options) => (options && options.method === "PATCH")
+          ? Promise.resolve(new Response(JSON.stringify({ error: "Update failed" }), { status: 500, headers: { "Content-Type": "application/json" } }))
+          : window.__realFetch(input, options);
+      });
+      const wanted = byDone + " — not saved yet";
+      await inPage(EDIT_OPEN, byDone);
+      await inPage(EDIT_TYPE, " — not saved yet");
+      await main.waitFor(BOX_SAYS("Not saved"), 10_000);
+      equal(await inPage(EDIT_BOX).then(box => box.text), wanted, "what was typed is still in the box");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "Enter is taken");
+      await sleep(1200); // long enough for a save to have gone, and the box to have gone with it
+      same(await inPage(EDIT_BOX).then(box => [box.text, box.said, box.retry, box.done]), [wanted, "Not saved", true, "Done"], "but it is not done: the box stays, with what was typed, and says that it is not saved");
+      equal((await serverNotes()).includes(wanted), false, "and the server does not have it");
+
+      // The wire is back. Tried again, it is on the server — and then Enter is done.
+      await inPage(() => { window.fetch = window.__realFetch; });
+      await inPage(EDIT_PRESS, ".edit-retry");
+      await main.waitFor(BOX_SAYS("Saved"), 10_000);
+      equal(await serverHas(wanted), true, "tried again: it is on the server");
+      equal(await inPage(EDIT_THEN_KEY, "", "Enter"), true, "and Enter is done");
+      await main.waitFor(NO_BOX, 10_000);
+      equal(await inPage(ROW, wanted).then(row => row.note), wanted, "the row shows it");
+    });
+
+    await test("drawn again from the server — the page reloaded — the note is as it was changed, and its row still says that it was edited", async () => {
+      const wanted = editBase + " — put right\nand a line under it — kept, by Done — not saved yet";
+      await main.reload(hello => hello.href === `http://localhost:${PORT}/`, 30_000);
+      await main.waitFor(`typeof editContent === "function" && ${itemShown(wanted)}`, 20_000);
+      const row = await inPage(ROW, wanted, true);
+      that(row && row.open && !row.editing && row.note === wanted, "the note is as it was changed", JSON.stringify(row));
+      that(row.edited && /^Edited \d/.test(row.edited) && row.markShown, "and its row says that it was edited, and when — from what the server keeps", JSON.stringify(row));
     });
 
     await test("the Join button's card says how another device joins, and the page has no box for it", async () => {

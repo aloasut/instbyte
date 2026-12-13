@@ -632,19 +632,32 @@ class Page {
   /** Resolves once a page with this label has loaded and `accept` likes it.
    *  On first run the page then asks for a name before it shows anything.
    *  Unless `signIn` is false, the question is answered here — a round drives
-   *  the page as someone who has been here before sees it. */
-  async waitHello(accept = () => true, timeout = 30_000, { signIn = true } = {}) {
+   *  the page as someone who has been here before sees it.
+   *
+   *  `after` is a hello the page gave earlier (see `reload`): then only a
+   *  newer one will do. The page that gave it is on its way out, and a step
+   *  sent to it is cut off by the load, and lost. */
+  async waitHello(accept = () => true, timeout = 30_000, { signIn = true, after } = {}) {
     const deadline = Date.now() + timeout;
-    let seen = this.controller.pages.get(this.label)?.helloAt || 0;
+    const seen = after === undefined ? this.controller.pages.get(this.label)?.helloAt || 0 : after;
     while (Date.now() < deadline) {
       const page = this.controller.pages.get(this.label);
-      if (page && page.helloAt >= seen && accept(page)) {
+      if (page && page.helloAt >= seen && (after === undefined || page.helloAt > after) && accept(page)) {
         if (signIn) await this.signIn();
         return page;
       }
       await sleep(100);
     }
     throw new Error(`no "${this.label}" page showed up within ${timeout} ms`);
+  }
+
+  /** The page loads again, and its new self is what is waited for. Nothing is
+   *  asked of the page in between: the answer would come from the page on its
+   *  way out, or from nowhere — the load cuts the asking off. */
+  async reload(accept = () => true, timeout = 30_000, { signIn = false } = {}) {
+    const after = this.controller.pages.get(this.label)?.helloAt || 0;
+    await this.eval("setTimeout(() => location.reload(), 50); true");
+    return this.waitHello(accept, timeout, { signIn, after });
   }
 
   /** Answer the first-run question for a name, if the page is asking. */

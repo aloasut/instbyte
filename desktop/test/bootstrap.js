@@ -27,14 +27,6 @@
     }
   };
 
-  send("/hello", {
-    label,
-    href: location.href,
-    width: innerWidth,
-    height: innerHeight,
-    dpr: devicePixelRatio,
-  });
-
   for (const level of ["log", "warn", "error"]) {
     const original = console[level].bind(console);
     console[level] = (...parts) => {
@@ -62,7 +54,18 @@
     last = now;
   }, 500);
 
+  // Hello is said first, and waited for. Asked for a step before the
+  // controller has heard this page, a new page is taken for the one it
+  // replaced: it is handed what was meant for that one — or told, as that
+  // one's waiter, that the run is over.
   (async function serve() {
+    await send("/hello", {
+      label,
+      href: location.href,
+      width: innerWidth,
+      height: innerHeight,
+      dpr: devicePixelRatio,
+    });
     while (true) {
       let step;
       try {

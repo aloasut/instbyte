@@ -939,7 +939,7 @@ document.getElementById("items").addEventListener("click", e => {
 
     // A link or a button inside the item does its own thing; the click is not
     // also an unfold or a copy.
-    if (e.target.closest("a, button, input, textarea, .file-block")) return;
+    if (e.target.closest("a, button, input, textarea, .file-block, .edit-box")) return;
 
     const item = e.target.closest(".item");
     if (!item) return;
@@ -1763,6 +1763,7 @@ function buildItemEl(i, files = [], { trashed = false } = {}) {
     titleEl.title = title;
     div.querySelector(".when").textContent = shortWhen(i.created_at);
     div.querySelector(".uploader").textContent = String(i.uploader == null ? "" : i.uploader);
+    if (i.edited_at) markEdited(div, i.edited_at);
     setLine(div);
     drawEntryFiles(div);
 
@@ -1869,24 +1870,78 @@ function editTitle(id) {
     input.addEventListener("blur", save);
 }
 
-function editContent(id) {
+/* ── Editing a note where it lies ─────────────────────────────────
+   The pencil on a row opens its note as a box in the row, and what is typed
+   there is saved as it is typed: a pause of half a second, and it is on the
+   server — "Saved", said under the box. Nothing has to be remembered on the
+   way out. Enter, Escape, Done, a click anywhere else: each closes the box
+   with the last thing typed kept. The one thing not saved is an empty note:
+   left empty, it comes back as it was when the pencil was used. */
+
+// The boxes open on the page, by the id of their note: sent before the list
+// is drawn again, and asked whether anything typed is not on the server yet.
+const openEdits = new Map();
+
+// What was typed in a box that went with its rows before it could be saved:
+// opened again on the note when the note is next on show.
+const unsent = new Map();
+
+// That a note was changed after it was shared — said by the one who shared
+// it, as a chat does.
+function markEdited(item, when) {
+    if (!item._item) return;
+    let mark = item.querySelector(".item-edited");
+    if (!mark) {
+        mark = document.createElement("span");
+        mark.className = "item-edited";
+        mark.textContent = "edited";
+        item.querySelector(".item-meta .uploader").after(mark);
+    }
+    const at = when ? shortWhen(when) : "";
+    mark.title = at ? `Edited ${at}` : "Edited";
+}
+
+// Open a note as a box in its row. `kept` is what a box took with it when its
+// rows went unsaved: { text, start, saved }.
+function editContent(id, kept) {
     const itemEl = document.querySelector(`.item[data-item-id="${id}"]`);
-    if (!itemEl) return;
+    const lead = itemEl && itemEl._item;
+    const leftEl = itemEl && itemEl.querySelector(".left");
+    if (!lead || lead.type !== "text" || !leftEl || leftEl.querySelector(".edit-textarea")) return;
+    if (inTrash()) return;
 
-    const leftEl = itemEl.querySelector(".left");
-    if (!leftEl) return;
-    // The text exactly as it was shared.
-    const current = leftEl._value || "";
+    // As the server has the note — as the row says, or as it was kept — and
+    // as it was when the pencil was first used.
+    let saved = kept ? kept.saved : String(leftEl._value || "");
+    const start = kept ? kept.start : saved;
+    leftEl._value = saved;
+    lead.content = saved;
+    setLine(itemEl);
 
-    // Edited in place, where the whole of it is shown.
     expandItem(itemEl);
     const body = fillBody(itemEl);
+    // Only the note gives way to the box; the files of its entry stay where they are.
+    const shown = body.firstElementChild;
+    if (!shown) return;
 
-    const textarea = document.createElement("textarea");
-    textarea.className = "edit-textarea";
-    textarea.value = current;
-    body.replaceChildren(textarea);
-    textarea.focus();
+    const box = document.createElement("div");
+    box.className = "edit-box";
+    box.innerHTML = `
+        <textarea class="edit-textarea" rows="3"></textarea>
+        <div class="edit-foot">
+            <span class="edit-state"></span>
+            <span class="edit-tools">
+                <button type="button" class="edit-quiet edit-retry" hidden>Try again</button>
+                <button type="button" class="edit-quiet edit-undo" hidden>Undo<span class="edit-undo-more"> changes</span></button>
+                <button type="button" class="edit-done">Done</button>
+            </span>
+        </div>`;
+    const textarea = box.querySelector(".edit-textarea");
+    const state = box.querySelector(".edit-state");
+    const retry = box.querySelector(".edit-retry");
+    const undo = box.querySelector(".edit-undo");
+    textarea.value = kept ? kept.text : saved;
+    shown.replaceWith(box);
 
     // As tall as its text: the lines, the padding, and the border.
     const fit = () => {
@@ -1895,73 +1950,279 @@ function editContent(id) {
         textarea.style.height = Math.max(80, textarea.scrollHeight + border) + "px";
     };
     fit();
-    textarea.addEventListener("input", fit);
+    textarea.focus();
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
 
-    let done = false;
+    const content = () => textarea.value.trim();
+    let failed = false;     // the last save did not arrive
+    let flight = null;      // a save on its way
+    let again = false;      // typed since the save on its way began
+    let timer = null;       // the save that waits for a pause in the typing
+    let composing = false;  // an input method is making a word
+    let closed = false;
 
-    // The item as it is now, whole, in place of the box.
-    const show = () => {
-        body.replaceChildren();
-        delete body.dataset.filled;
-        fillBody(itemEl);
+    // What became of what is typed, said under the box — from the moment it
+    // is typed: "Saved" only while the server has exactly what is in the box.
+    const draw = () => {
+        const text = content();
+        if (!text) {
+            state.className = "edit-state is-failed";
+            state.textContent = "A note can’t be empty";
+        } else if (failed && !flight) {
+            state.className = "edit-state is-failed";
+            state.textContent = "Not saved";
+        } else if (flight || text !== saved) {
+            state.className = "edit-state is-saving";
+            state.textContent = "Saving…";
+        } else if (saved !== start) {
+            state.className = "edit-state is-saved";
+            state.textContent = "Saved";
+        } else {
+            state.className = "edit-state is-hint";
+            state.textContent = "Shift + Enter for a new line";
+        }
+        // Nothing to try again with an empty box.
+        retry.hidden = !failed || !text;
+        undo.hidden = text === start;
     };
+    draw();
 
-    async function save() {
-        if (done) return;
-        done = true;
-
-        const newContent = textarea.value.trim();
-        if (!newContent || newContent === current) {
-            show();
-            return;
+    // One save on its way at a time; what is typed meanwhile waits for it.
+    function pump() {
+        if (flight || !again) return flight;
+        again = false;
+        const text = content();
+        if (!text || text === saved) {
+            if (text) failed = false;
+            draw();
+            return null;
         }
-
-        const res = await fetch(`/item/${id}/content`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: newContent })
+        const payload = JSON.stringify({ content: text });
+        const sent = (async () => {
+            state.className = "edit-state is-saving";
+            state.textContent = "Saving…";
+            const res = await fetch(`/item/${id}/content`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: payload,
+                // Asked for as the page goes, it still gets there if it can.
+                keepalive: new Blob([payload]).size < 60_000,
+            }).catch(() => null);
+            const data = res && res.ok ? await res.json().catch(() => null) : null;
+            if (!data || typeof data.content !== "string") {
+                failed = true;
+                return false;
+            }
+            // On the server: the row says so too, folded as unfolded.
+            saved = data.content;
+            failed = false;
+            leftEl._value = saved;
+            lead.content = saved;
+            lead.edited_at = Date.now();
+            setLine(itemEl);
+            markEdited(itemEl, lead.edited_at);
+            unsent.delete(Number(id));
+            return true;
+        })();
+        flight = sent;
+        sent.then(() => {
+            if (flight === sent) flight = null;
+            draw();
+            if (again) pump();
         });
-
-        if (!res.ok) {
-            done = false; // still in the box: it can be tried again
-            return;
-        }
-
-        leftEl._value = newContent;
-        if (itemEl._item) itemEl._item.content = newContent;
-        setLine(itemEl);
-        show();
+        return sent;
     }
 
-    const leave = () => {
-        if (done) return;
-        done = true;
-        show();
+    // Typed: saved once the typing pauses.
+    const queue = () => { again = true; pump(); };
+    const pause = () => {
+        clearTimeout(timer);
+        timer = setTimeout(queue, 500);
     };
 
-    // The box's keys stay in the box: the page's own Escape would also fold
-    // the row around it, in the same press.
-    textarea.addEventListener("keydown", e => {
-        // Ctrl+Enter or Cmd+Enter saves
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            e.stopPropagation();
-            save();
+    // True once the server has what is in the box — or there is nothing in
+    // it to have: left empty, the note is put back as it was when the box
+    // opened.
+    async function settle() {
+        clearTimeout(timer);
+        while (flight) await flight;
+        if (!content() && saved !== start) textarea.value = start;
+        // What was typed in the half-second before is sent now, pause or no pause.
+        queue();
+        return (await pump()) !== false;
+    }
+
+    function close() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timer);
+        forget();
+        // The box gives way to the note as it is now — only it: the files of
+        // its entry never moved.
+        box.replaceWith(buildItemContent(lead));
+        safeCreateIcons(body);
+    }
+
+    // Done: everything typed is on the server, and the box goes. Not saved —
+    // the box stays, with what was typed in it, and says so.
+    async function finish(toRow) {
+        if (closed) return;
+        const ok = await settle();
+        if (closed) return;
+        if (!ok) {
+            if (itemEl.isConnected) textarea.focus();
+            return;
         }
-        if (e.key === "Escape") {
+        close();
+        if (toRow && itemEl.isConnected) itemEl.focus({ preventScroll: true });
+    }
+
+    textarea.addEventListener("input", () => {
+        fit();
+        draw();
+        // An input method's word is not saved half-made: it is saved whole,
+        // once it is confirmed.
+        if (!composing) pause();
+    });
+    textarea.addEventListener("compositionstart", () => {
+        composing = true;
+        clearTimeout(timer);
+    });
+    textarea.addEventListener("compositionend", () => {
+        composing = false;
+        pause();
+    });
+
+    // The box's keys stay in the box. Enter is done — as it sends in the box
+    // at the bottom of the page — and Shift + Enter is a new line; the Enter
+    // that confirms an input method's word is the method's own. Escape is
+    // done as well: nothing typed here is thrown away. Tab is left to move
+    // the focus on — the page's own Tab would change the channel.
+    textarea.addEventListener("keydown", e => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter" && !e.altKey && (!e.shiftKey || e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             e.stopPropagation();
-            leave();
+            finish(true);
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(true);
+        } else if (e.key === "Tab") {
+            e.stopPropagation();
         }
     });
 
-    // blur saves only if focus didn't move to another part of same item
+    box.querySelector(".edit-done").addEventListener("click", () => finish(true));
+    retry.addEventListener("click", () => {
+        textarea.focus();
+        queue();
+    });
+    // Back to what it was when the pencil was first used — and that is saved too.
+    undo.addEventListener("click", () => {
+        textarea.value = start;
+        fit();
+        textarea.focus();
+        textarea.setSelectionRange(start.length, start.length);
+        queue();
+    });
+
+    // Whether anything typed is not on the server yet.
+    const unsaved = () => !closed && (!!flight || failed || (content() !== "" && content() !== saved));
+    // What was typed, kept for when the note is next on show — if the server
+    // does not have it.
+    const keep = () => {
+        if (unsaved()) unsent.set(Number(id), { text: textarea.value, start, saved });
+    };
+    // Its place among the boxes on the page is given up — only its own: a box
+    // opened again on the note has one of its own.
+    function forget() {
+        if (openEdits.get(Number(id)) === entry) openEdits.delete(Number(id));
+    }
+    // The box goes with its rows, or its row has gone from under it: nothing
+    // more is asked of it. A save on its way is left to land.
+    function retire() {
+        closed = true;
+        clearTimeout(timer);
+        forget();
+    }
+    const entry = {
+        // Send what is typed now, pause or no pause.
+        send() {
+            clearTimeout(timer);
+            again = true;
+            pump();
+        },
+        unsaved,
+        keep,
+        retire,
+    };
+    openEdits.set(Number(id), entry);
+
+    // The pointer went elsewhere, and the box is done: everything typed is
+    // kept. A control of the same record that takes the focus — in a browser
+    // that gives buttons the focus — leaves it open.
     textarea.addEventListener("blur", () => {
         setTimeout(() => {
-            if (!itemEl.contains(document.activeElement)) save();
+            if (closed) return;
+            // Its row was taken out from under it.
+            if (!itemEl.isConnected) {
+                keep();
+                retire();
+                return;
+            }
+            if (document.activeElement === textarea || itemEl.contains(document.activeElement)) return;
+            finish(false);
         }, 150);
     });
+
+    // Opened again with what a box took with it: that is sent now.
+    if (kept) {
+        unsent.delete(Number(id));
+        queue();
+    }
 }
+
+// What is typed in an open box is sent now — before the list is drawn again
+// (`rowsGo`: a box whose rows go keeps what was typed, for when its note is
+// next on show, sends it, and is heard of no more), when the page goes, and
+// when the connection comes back.
+function saveOpenEdits(rowsGo) {
+    for (const edit of [...openEdits.values()]) {
+        if (!rowsGo) {
+            edit.send();
+            continue;
+        }
+        // The rows go, and the box with them: what was typed is sent now, and
+        // kept besides, in case that does not arrive.
+        edit.keep();
+        edit.send();
+        edit.retire();
+    }
+}
+
+// A box that went unsaved with its rows is opened again on its note, where
+// that is on show now, with what was typed still in it.
+function reopenUnsent() {
+    // Nothing is edited in the trash: what is kept waits for the channel.
+    if (inTrash()) return;
+    for (const [id, kept] of [...unsent]) {
+        if (!document.querySelector(`.item[data-item-id="${id}"]`)) continue;
+        // Taken out of the kept only once it is open again (editContent).
+        editContent(id, kept);
+    }
+}
+
+window.addEventListener("pagehide", () => saveOpenEdits(false));
+window.addEventListener("online", () => saveOpenEdits(false));
+// The page is asked to go while something typed is not on the server: the
+// browser's own question, "Leave site?".
+window.addEventListener("beforeunload", e => {
+    if (!unsent.size && ![...openEdits.values()].some(edit => edit.unsaved())) return;
+    e.preventDefault();
+    e.returnValue = "";
+});
 // The rows the server sends, in entries. A note and the files it was sent
 // with are one entry, and the server keeps an entry's rows together, its
 // note first — so what comes back is, per entry, its first row and the rest.
@@ -1976,6 +2237,7 @@ function entriesOf(rows) {
 }
 function render(data) {
     const el = document.getElementById("items");
+    saveOpenEdits(true);
     el.innerHTML = "";
     if (!data.length) {
         // Nothing of what was unfolded is left to unfold.
@@ -1987,12 +2249,14 @@ function render(data) {
     safeCreateIcons(el);
     // The row that was unfolded is not on this page any more.
     if (expandedId !== null && !el.querySelector(".item.expanded")) expandedId = null;
+    reopenUnsent();
 }
 
 function renderMore(data) {
     const el = document.getElementById("items");
     for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files, { trashed: inTrash() }));
     safeCreateIcons(el);
+    reopenUnsent();
 }
 
 // What a search draws at most. The server already keeps to fewer; this is for
@@ -2001,6 +2265,7 @@ const MAX_SEARCH_RESULTS = 200;
 
 function renderGrouped(data, truncated = false) {
     const el = document.getElementById("items");
+    saveOpenEdits(true);
     el.innerHTML = "";
 
     if (!Array.isArray(data)) data = [];
@@ -2046,6 +2311,7 @@ function renderGrouped(data, truncated = false) {
         el.appendChild(section);
     });
     safeCreateIcons(el); // once after all sections appended, not inside the loop
+    reopenUnsent();
 }
 
 // A note goes as JSON only up to the server's body limit (100 KB). Past it
@@ -2315,6 +2581,14 @@ function forgetRow(id) {
     if (expandedId === Number(id)) expandedId = null;
     const el = document.querySelector(`[data-item-id="${id}"]`);
     if (!el) return false;
+    // A note edited right here goes with its row: what was typed is sent now,
+    // and kept besides, in case that does not arrive.
+    const edit = openEdits.get(Number(id));
+    if (edit) {
+        edit.keep();
+        edit.send();
+        edit.retire();
+    }
     el.remove();
     timelineChanged();
     if (view.mode === "day") {
@@ -2604,6 +2878,11 @@ socket.on("trash-changed", trashChanged);
 socket.on("item-updated", ({ id, title, content, edited_at }) => {
     const itemEl = document.querySelector(`.item[data-item-id="${id}"]`);
     if (!itemEl) return;
+
+    if (edited_at && itemEl._item) {
+        itemEl._item.edited_at = edited_at;
+        markEdited(itemEl, edited_at);
+    }
 
     if (title !== undefined) {
         const titleEl = document.getElementById("item-title-" + id);
