@@ -61,7 +61,8 @@ const SCHEMA = `
     created_at INTEGER,
     title      TEXT    DEFAULT '',
     edited_at  INTEGER DEFAULT NULL,
-    group_id   TEXT DEFAULT NULL
+    group_id   TEXT DEFAULT NULL,
+    deleted_at INTEGER DEFAULT NULL
   );
 
   CREATE TABLE channels (
@@ -173,14 +174,15 @@ export function insertItem(fields) {
     created_at = Date.now(),
     title = '',
     edited_at = null,
-    group_id = null
+    group_id = null,
+    deleted_at = null
   } = fields
 
   return new Promise((resolve, reject) => {
     _db.run(
-      `INSERT INTO items (type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id],
+      `INSERT INTO items (type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [type, content, filename, file_path, size, channel, uploader, pinned, created_at, title, edited_at, group_id, deleted_at],
       function (err) { err ? reject(err) : resolve(this.lastID) }
     )
   })
@@ -211,10 +213,12 @@ export function setup() {
     process.env.INSTBYTE_DATA    = _tmpDir
     process.env.INSTBYTE_UPLOADS = uploadsDir
 
-    // Step 3: stub cleanup.js so its setInterval never fires during tests
+    // Step 3: stub cleanup.js so its setInterval never fires during tests. The
+    // server registers what a pass is to tell the pages, so that is here too.
     const cleanupPath = require.resolve('../../server/cleanup.js')
     require.cache[cleanupPath] = {
-      id: cleanupPath, filename: cleanupPath, loaded: true, exports: {}
+      id: cleanupPath, filename: cleanupPath, loaded: true,
+      exports: { onTrashChanged() {} }
     }
 
     // Step 4: clear server + db from require cache so they reload fresh

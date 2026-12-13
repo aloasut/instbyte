@@ -192,8 +192,11 @@ const LOAD_MORE = async times => {
 };
 
 // Types, then waits until the list has stopped changing — which is also how
-// long a freeze while drawing lasts.
-const SEARCH_TIMED = async query => {
+// long a freeze while drawing lasts. `until` is a saying of the page, as code,
+// true only once what was asked for is on show: until it is, the list is not
+// taken as settled. The rows of the search before stay on show while the new
+// ones are on their way — and look like a list that has stopped.
+const SEARCH_TIMED = async (query, until) => {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const items = () => document.querySelectorAll("#items .item").length;
   const box = document.getElementById("search");
@@ -208,7 +211,7 @@ const SEARCH_TIMED = async query => {
     if (now !== last) {
       last = now;
       settled = performance.now();
-    } else if (now > 0 ? performance.now() - settled > 300 : performance.now() - started > 2500) {
+    } else if ((!until || new Function("return (" + until + ")")()) && (now > 0 ? performance.now() - settled > 300 : performance.now() - started > 2500)) {
       break;
     }
   }
@@ -335,7 +338,7 @@ export async function run() {
       equal(row.body.length, 1, "a file is found by its name", JSON.stringify(row.body.map(item => item.filename)));
       const stored = path.join(uploads, row.body[0].file_path);
       check(existsSync(stored), "it is on disk");
-      const removed = await timed(`${base}/item/${row.body[0].id}`, { method: "DELETE" });
+      const removed = await timed(`${base}/item/${row.body[0].id}?forever=1`, { method: "DELETE" });
       equal(removed.status, 200, JSON.stringify(removed.body));
       check(!existsSync(stored), "and gone with the item");
     });
@@ -355,7 +358,8 @@ export async function run() {
       check(answer.ms < 3000, `answered in ${answer.ms} ms`);
       console.log(`   · "lorem" over 4000 notes: ${answer.body.length} rows, ${(JSON.stringify(answer.body).length / 1024).toFixed(0)} KB, in ${answer.ms} ms`);
 
-      const over = await inPage(SEARCH_TIMED, "lorem");
+      // Not settled before the list says it was cut short — which only these results do.
+      const over = await inPage(SEARCH_TIMED, "lorem", '!!document.querySelector(".search-truncated")');
       equal(over.count, 100, "drawn: the newest hundred", JSON.stringify(over));
       check(await inPage(() => !!document.querySelector(".search-truncated")), "the list says it was cut short");
       check(over.ms < 4000, `drawn in ${over.ms} ms`);

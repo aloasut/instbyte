@@ -184,7 +184,7 @@ describe('POST /upload', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('DELETE /item/:id — file cleanup', () => {
-    it('deletes the file from disk when the item is deleted', async () => {
+    it('deletes the file from disk when the item is removed for good', async () => {
         const uploadRes = await request(getApp())
             .post('/upload')
             .field('channel', 'general')
@@ -197,8 +197,8 @@ describe('DELETE /item/:id — file cleanup', () => {
         const filePath = path.join(getUploadsDir(), file_path)
         expect(fs.existsSync(filePath)).toBe(true)
 
-        // delete the item
-        await request(getApp()).delete(`/item/${id}`)
+        // remove the item for good — the delete icon alone would only send it to the trash
+        await request(getApp()).delete(`/item/${id}?forever=1`)
 
         // file should be gone
         expect(fs.existsSync(filePath)).toBe(false)

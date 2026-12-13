@@ -77,6 +77,10 @@
       <main class="container">
         <div class="channel-bar">
           <div class="channels" id="channels"></div>
+          <!-- What the delete icon sent away waits here — to be looked at, put back, or removed for good. -->
+          <button id="trashBtn" class="trash-btn" type="button" onclick="openTrash()" title="Trash"><i
+              data-lucide="trash-2"></i><span class="trash-name">Trash</span><span class="trash-count" id="trashCount"
+              hidden></span></button>
           <button class="add-channel" id="addChannelBtnDesktop" type="button" title="New channel">+</button>
           <button class="add-channel-mobile" id="addChannelBtn" type="button" title="New channel">+</button>
         </div>
@@ -106,6 +110,14 @@
           <span class="range-text" id="rangeText"></span>
           <button type="button" class="range-back" onclick="jumpTo(null)" title="Back to the newest items"><i
               data-lucide="corner-up-left"></i>Latest</button>
+        </div>
+
+        <!-- The trash on show: how much it holds, and the way it is emptied. -->
+        <div class="range-bar trash-bar" id="trashBar" hidden>
+          <i data-lucide="trash-2" class="range-icon"></i>
+          <span class="range-text" id="trashText"></span>
+          <button type="button" class="range-back range-danger" id="emptyTrashBtn" onclick="emptyTrash()"
+            title="Delete everything in the trash, for good"><i data-lucide="trash-2"></i>Empty trash</button>
         </div>
 
         <div id="items"></div>

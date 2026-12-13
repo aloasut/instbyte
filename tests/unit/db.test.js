@@ -97,14 +97,17 @@ afterAll(async () => {
 })
 
 describe('a database from an earlier version', () => {
-  it('gains the column of this version as it is opened', async () => {
+  it('gains the columns of the versions after it as it is opened', async () => {
     const columns = await all(db, 'PRAGMA table_info(items)')
 
     expect(columns.map(column => column.name)).toEqual([
       'id', 'type', 'content', 'filename', 'size', 'channel', 'uploader', 'pinned', 'created_at',
-      'file_path', 'title', 'edited_at', 'group_id'
+      'file_path', 'title', 'edited_at', 'group_id', 'deleted_at'
     ])
     expect(columns.find(column => column.name === 'group_id')).toMatchObject({ type: 'TEXT', dflt_value: 'NULL', notnull: 0 })
+    // What was there is shared, not in the trash: NULL on every old row.
+    expect(columns.find(column => column.name === 'deleted_at')).toMatchObject({ type: 'INTEGER', dflt_value: 'NULL', notnull: 0 })
+    expect(await all(db, 'SELECT COUNT(*) AS n FROM items WHERE deleted_at IS NULL')).toEqual([{ n: 2 }])
   })
 
   it('keeps what was there: the rows, as they were, each an entry of its own', async () => {

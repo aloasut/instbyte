@@ -721,6 +721,58 @@ html.in-desktop .settings-btn {
     display: none;
 }
 
+/* The trash, at the end of the channel bar: what the delete icon sent away,
+   with how much of it there is. On show, it is where the list is looking. */
+.trash-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 13px;
+}
+
+.trash-btn svg {
+    width: 14px;
+    height: 14px;
+    stroke-width: 1.75;
+}
+
+.trash-btn:hover {
+    background: var(--surface-3);
+    color: var(--ink);
+}
+
+.trash-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 500;
+    box-shadow: inset 0 0 0 1px var(--line), var(--shadow-1);
+}
+
+.trash-count {
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--ink-2);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 17px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.trash-count[hidden],
+#emptyTrashBtn[hidden] {
+    display: none;
+}
+
 
 /* ============================================================
    COMPOSER
@@ -972,6 +1024,46 @@ html.in-desktop .settings-btn {
     width: 13px;
     height: 13px;
     stroke-width: 1.75;
+}
+
+/* The line above the trash, and in it the way it is emptied. */
+.trash-bar {
+    color: var(--ink-2);
+}
+
+.range-back.range-danger {
+    color: var(--danger);
+}
+
+.range-back.range-danger:hover {
+    background: var(--danger-tint);
+    color: var(--danger);
+}
+
+/* While the trash is on show the box is not: nothing is sent from there. */
+body.in-trash .composer,
+body.in-trash .composer-hint {
+    display: none;
+}
+
+/* A row in the trash says where it came from: the trash holds every channel. */
+.item-channel {
+    flex: none;
+    max-width: 120px;
+    padding: 0 7px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--ink-2);
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.icon-btn.restore:hover {
+    background: var(--link-tint);
+    color: var(--link);
 }
 
 
@@ -2452,6 +2544,22 @@ pre.has-lang-badge {
     }
 
     .add-channel {
+        display: none;
+    }
+
+    /* Above the Join button, which has the corner to itself on a narrow screen. */
+    .undo-toast {
+        bottom: 76px;
+    }
+
+    /* Above the fade the channels run under; the mark and its count are enough. */
+    .trash-btn {
+        position: relative;
+        z-index: 1;
+        padding: 0 8px;
+    }
+
+    .trash-name {
         display: none;
     }
 

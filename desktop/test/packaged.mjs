@@ -6,8 +6,9 @@
  * is one of the things checked — so nothing is driven from inside; what is
  * asked is what a person would notice. The bundle is complete, and signed as
  * far as this Mac signs it. It starts a server on the port it was given and
- * serves the UI from its own files. The hook's door is closed. A server that
- * dies is brought back, and killing the app leaves none behind.
+ * serves the UI from its own files. The hook's door is closed. What the
+ * delete call sends away is in the trash of its server, and can be put back.
+ * A server that dies is brought back, and killing the app leaves none behind.
  *
  * Skipped, and says so, when no release bundle is on the machine.
  */
@@ -202,6 +203,33 @@ export async function run() {
         body: JSON.stringify({ name: CHANNEL }),
       });
       check(made.status === 200 || made.status === 201, "something can be put there", `${made.status} ${JSON.stringify(made.body).slice(0, 60)}`);
+    });
+
+    await test("what the delete call sends away is in the trash — not gone — and can be put back; what is asked to go for good does", async () => {
+      const base = `http://127.0.0.1:${PORT}`;
+      const json = (url, options) => httpJson(url, { headers: { "Content-Type": "application/json" }, ...options });
+      const shared = async () => (await json(`${base}/items/${encodeURIComponent(CHANNEL)}`)).body.items.map(row => row.id);
+      const trashed = async () => (await json(`${base}/trash`)).body.items.map(row => row.id);
+      const count = async () => (await json(`${base}/trash/count`)).body.total;
+
+      check(String((await json(`${base}/`)).body).includes('id="trashBtn"'), "the page has the trash's button");
+      equal(await count(), 0, "the trash is empty to begin with");
+
+      const sent = await json(`${base}/publish`, { method: "POST", body: JSON.stringify({ channel: CHANNEL, uploader: "test", content: "to the trash, and back" }) });
+      const [id] = sent.body.items.map(row => row.id);
+      equal((await json(`${base}/item/${id}`, { method: "DELETE" })).status, 200, "deleted");
+      check(!(await shared()).includes(id), "out of the list");
+      equal(await trashed(), [id], "in the trash");
+      equal(await count(), 1, "and counted there");
+
+      equal((await json(`${base}/item/${id}/restore`, { method: "POST" })).status, 200, "put back");
+      check((await shared()).includes(id), "in the list again");
+      equal(await count(), 0, "the trash is empty again");
+
+      equal((await json(`${base}/item/${id}?forever=1`, { method: "DELETE" })).status, 200, "deleted for good");
+      check(!(await shared()).includes(id), "out of the list");
+      equal(await count(), 0, "and not in the trash");
+      equal((await json(`${base}/item/${id}/restore`, { method: "POST" })).status, 404, "nothing to put back");
     });
 
     await test("the test hook's door is closed in the release build", async () => {

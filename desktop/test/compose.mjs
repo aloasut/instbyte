@@ -12,6 +12,13 @@
  * the webview answers window.prompt with null, so the page asks in itself —
  * and what cannot be undone asks first.
  *
+ * The delete icon destroys nothing: what it is used on goes to the trash —
+ * off the page at once, with a line at the bottom that takes it back for a
+ * few seconds — where the trash button in the channel bar lists it, whole
+ * and with the channel it came from, to be looked at, copied, or put back;
+ * "Empty trash" asks first, and then it is gone for good. Nothing is sent
+ * from the trash: a paste there goes back to the list, into the box.
+ *
  * Then what the page says about itself: the Join button's card, with how
  * another device joins; inside the desktop app, the button that brings the
  * app's settings back; and Broadcast, which says what it is before anything
@@ -498,6 +505,212 @@ export async function run() {
       await inPage(() => document.querySelector(".modal-danger").click());
       await main.waitFor(`window.__deleteChannel === "done" && !${channelShown(CHANNEL)}`);
       equal(await main.eval(`!!document.querySelector(".modal-overlay")`), false, "the dialog is gone");
+    });
+
+    /* ── the trash: the delete icon destroys nothing ── */
+
+    // What the page shows of the trash: whether it is on show, the count on
+    // its button, the line at the bottom, the line above the list, and the rows.
+    const TRASH = () => ({
+      on: document.body.classList.contains("in-trash"),
+      button: document.getElementById("trashBtn").classList.contains("active"),
+      badge: document.getElementById("trashCount").hidden ? null : document.getElementById("trashCount").textContent,
+      line: document.getElementById("undoToast").classList.contains("show") ? document.getElementById("undoMsg").textContent : null,
+      box: getComputedStyle(document.getElementById("composerBox")).display !== "none",
+      bar: document.getElementById("trashBar").hidden ? null : document.getElementById("trashText").textContent,
+      canEmpty: !document.getElementById("emptyTrashBtn").hidden,
+      channels: [...document.querySelectorAll(".channels button.active")].map(button => button.id),
+      said: (document.querySelector("#items .empty-state") || {}).textContent || null,
+      rows: [...document.querySelectorAll("#items .item")].map(el => ({
+        value: el.querySelector(".left")._value,
+        from: (el.querySelector(".item-channel") || {}).textContent || null,
+        files: el._files.length,
+        buttons: [...el.querySelectorAll(".item-actions button")].map(button => button.title),
+        more: !!el.querySelector(".more-wrapper"),
+      })),
+    });
+    // The server's word on it: the notes in the trash, newest deleted first,
+    // and how many entries it holds.
+    const trashHolds = async () => {
+      const { items } = await (await fetch(`http://127.0.0.1:${PORT}/trash`)).json();
+      return items.filter(row => row.type === "text").map(row => row.content);
+    };
+    const trashTotal = async () => (await (await fetch(`http://127.0.0.1:${PORT}/trash/count`)).json()).total;
+    // A real click on a button of one row, found by its note.
+    const clickIn = (value, selector) => inPage((value, selector) => {
+      const row = [...document.querySelectorAll("#items .item")].find(el => el.querySelector(".left")._value === value);
+      if (!row) throw new Error(`no row on the page says "${value}" — ${document.querySelectorAll("#items .item").length} rows there, the trash on show: ${document.body.classList.contains("in-trash")}`);
+      row.querySelector(selector).click();
+    }, value, selector);
+    // True once the list shows the entry of one note, with so many files.
+    const IS_ENTRY = (value, files) => `[...document.querySelectorAll("#items .item")].some(el => el.querySelector(".left")._value === ${JSON.stringify(value)} && el._files.length === ${files})`;
+    // The documents in the folder that are of one note — a note's own line is in its document.
+    const documentsOf = value => documents().filter(doc => doc.text.split("\n").includes(value));
+    // The entry's file, where it is on disk.
+    const fileOnDisk = () => {
+      const out = [];
+      const walk = dir => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isDirectory()) walk(path.join(dir, entry.name));
+          else if (entry.name.endsWith("with-it.txt")) out.push(entry.name);
+        }
+      };
+      walk(path.join(dataDir, "uploads"));
+      return out;
+    };
+    // What is so, once the server has done it — within a few seconds.
+    const soon = async isSo => {
+      let seen;
+      for (let waited = 0; waited < 50 && !seen; waited++) {
+        seen = isSo();
+        if (!seen) await sleep(100);
+      }
+      return seen;
+    };
+    const where = await main.eval(`document.querySelector("#items .item")._item.channel`);
+    const withFile = "gone third, with a file";
+
+    await test("the delete icon destroys nothing: the note goes to the trash — off the page, its document out of the folder — and the line at the bottom takes it back", async () => {
+      const value = "off to the trash";
+      await inPage(text => postText(text), value);
+      await main.waitFor(itemShown(value), 10_000);
+      that(await soon(() => documentsOf(value).length === 1), "its document is in the folder", documents().map(doc => doc.name).join(", "));
+      equal(await trashTotal(), 0, "and the trash is empty until then");
+
+      await clickIn(value, ".icon-btn.delete");
+      await main.waitFor(`!${itemShown(value)} && document.getElementById("undoToast").classList.contains("show") && !document.getElementById("trashCount").hidden`, 10_000);
+      const gone = await inPage(TRASH);
+      equal(gone.line, "Moved to Trash", "the line at the bottom says where it went");
+      equal(gone.badge, "1", "the trash button carries the count");
+      that(gone.box && !gone.on && gone.channels.length === 1, "the list is where it was, box and all", JSON.stringify(gone));
+      equal(await trashHolds(), [value], "the server has it in the trash");
+      equal(documentsOf(value), [], "and its document has left the folder: it is not a note of the channel any more");
+
+      await inPage(() => document.getElementById("undoBtn").click());
+      await main.waitFor(itemShown(value), 10_000);
+      const back = await inPage(TRASH);
+      equal(back.line, null, "the line at the bottom takes it back, and goes");
+      equal(back.badge, null, "the count goes with it");
+      equal(await trashTotal(), 0, "and the trash is empty again");
+      that(await soon(() => documentsOf(value).length === 1), "its document is in the folder again", documents().map(doc => doc.name).join(", "));
+    });
+
+    await test("the trash lists what was deleted — newest first, each with the channel it came from — and an entry unfolds there as anywhere else; a row in it can be copied and put back, and nothing else", async () => {
+      // Three go: two notes, then a note with a file, sent as one entry.
+      for (const value of ["gone first", "gone second"]) {
+        await inPage(text => postText(text), value);
+        await main.waitFor(itemShown(value), 10_000);
+      }
+      await inPage(TYPE, withFile);
+      await inPage(() => { addFiles([new File(["with it"], "with-it.txt", { type: "text/plain" })]); });
+      await main.waitFor(SETTLED(1), 15_000);
+      await inPage(PRESS, "Enter");
+      await main.waitFor(IS_ENTRY(withFile, 1), 15_000);
+      equal(await untilEmpty(), [], "nothing is left waiting in .tmp");
+      equal(fileOnDisk().length, 1, "the entry's file is in the folder");
+
+      for (const value of ["gone first", "gone second", withFile]) {
+        await clickIn(value, ".icon-btn.delete");
+        await main.waitFor(`!${itemShown(value)}`, 10_000);
+      }
+      equal(await trashHolds(), [withFile, "gone second", "gone first"], "the server has all three in the trash, newest deleted first");
+
+      await inPage(() => document.getElementById("trashBtn").click());
+      await main.waitFor(`document.body.classList.contains("in-trash") && document.querySelectorAll("#items .item").length === 3`, 10_000);
+      const shown = await inPage(TRASH);
+      equal(shown.rows.map(row => row.value), [withFile, "gone second", "gone first"], "newest deleted first");
+      equal(shown.rows.map(row => row.from), [where, where, where], "each says which channel it came from");
+      equal(shown.rows.map(row => row.files), [1, 0, 0], "an entry is whole there: the note, with the file that came with it");
+      same(shown.rows.map(row => row.buttons), [["Copy", "Put back"], ["Copy", "Put back"], ["Copy", "Put back"]], "a row there can be copied and put back — nothing else: no edit, pin, move, or delete");
+      check(shown.rows.every(row => !row.more), "and no \"+\" menu");
+      that(shown.on && shown.button && shown.badge === "3" && shown.bar === "Trash · 3 items" && shown.canEmpty && !shown.box && shown.channels.length === 0,
+        "the trash is on show: the box is not, no channel is marked, and the line above the list says how much it holds, with the way to empty it", JSON.stringify(shown));
+      equal(documentsOf(withFile), [], "the entry's note has no document in the folder while it is in the trash");
+      equal(fileOnDisk().length, 1, "but its file is where it was — it is what \"put back\" needs");
+
+      const unfolded = await inPage(value => {
+        const el = [...document.querySelectorAll("#items .item")].find(row => row.querySelector(".left")._value === value);
+        expandItem(el);
+        const body = el.querySelector(".item-body");
+        return {
+          open: el.classList.contains("expanded"),
+          text: (body.querySelector(".item-text") || {}).textContent,
+          blocks: [...body.querySelectorAll(".file-block")].map(block => block.querySelector("a").textContent + " " + block.querySelector(".size-tag").textContent + " " + (block.querySelector("[data-preview-id]") ? "eye" : "-")),
+          buttons: [...el.querySelectorAll(".item-actions button")].map(button => button.title),
+        };
+      }, withFile);
+      equal(unfolded.open, true, "the row unfolds there");
+      equal(unfolded.text, withFile, "the note");
+      same(unfolded.blocks, ["with-it.txt 7 B eye"], "and under it the file, with a way to look inside");
+      same(unfolded.buttons, ["Copy", "Put back"], "and still only the two buttons");
+    });
+
+    await test("Put back returns a note to its channel — its document to the folder — and leaves the rest in the trash", async () => {
+      await clickIn("gone second", ".icon-btn.restore");
+      await main.waitFor(`document.body.classList.contains("in-trash") && document.querySelectorAll("#items .item").length === 2`, 10_000);
+      const left = await inPage(TRASH);
+      equal(left.rows.map(row => row.value), [withFile, "gone first"], "it is out of the trash");
+      equal(left.bar, "Trash · 2 items", "the line above the list counts again");
+      equal(left.badge, "2", "and so does the button");
+      equal(await trashHolds(), [withFile, "gone first"], "the server has it out");
+      that(await soon(() => documentsOf("gone second").length === 1), "its document is in the folder again", documents().map(doc => doc.name).join(", "));
+
+      // Back in the channel: there it is, among the others, and the box with them.
+      await inPage(id => document.getElementById(id).click(), "ch-" + where);
+      await main.waitFor(`!document.body.classList.contains("in-trash") && ${itemShown("gone second")}`, 10_000);
+      const live = await inPage(TRASH);
+      that(live.box && !live.on && !live.button && live.bar === null, "the list is on show, with its box", JSON.stringify(live));
+      equal(live.channels, ["ch-" + where], "the channel is the one on show again");
+    });
+
+    await test("Empty trash asks first — Cancel keeps it — and then removes what is in it for good: the rows, the file, the documents", async () => {
+      await inPage(() => document.getElementById("trashBtn").click());
+      await main.waitFor(`document.body.classList.contains("in-trash") && document.querySelectorAll("#items .item").length === 2`, 10_000);
+
+      await inPage(() => document.getElementById("emptyTrashBtn").click());
+      equal(await main.waitFor(MODAL_TITLE), "Empty the trash?", "it asks first");
+      equal(await main.eval(`document.querySelector(".modal-message").textContent`), "Everything in it — 2 items — is deleted for good.", "and says what that means");
+      equal(await main.eval(`document.querySelector(".modal-danger").textContent`), "Empty trash", "with the button that does it the one marked as what cannot be undone");
+      await inPage(() => document.querySelector(".modal-actions .modal-btn").click());
+      await main.waitFor(`!document.querySelector(".modal-overlay")`);
+      equal((await inPage(TRASH)).rows.length, 2, "Cancelled: the trash is as it was");
+      equal(await trashHolds(), [withFile, "gone first"], "and so says the server");
+
+      await inPage(() => document.getElementById("emptyTrashBtn").click());
+      await main.waitFor(MODAL_TITLE);
+      await inPage(() => document.querySelector(".modal-danger").click());
+      await main.waitFor(`!document.querySelector(".modal-overlay") && document.getElementById("trashText").textContent === "Trash is empty"`, 10_000);
+      const emptied = await inPage(TRASH);
+      that(emptied.on && emptied.rows.length === 0 && emptied.said === "Trash is empty" && emptied.badge === null && !emptied.canEmpty,
+        "nothing in it — said on the page — and no way to empty it again", JSON.stringify(emptied));
+      equal(await trashHolds(), [], "the server has nothing in it");
+      equal(fileOnDisk(), [], "the file went for good with its entry");
+      equal([...documentsOf(withFile), ...documentsOf("gone first")], [], "and no document is left of what was in the trash");
+    });
+
+    await test("a paste while the trash is on show goes back to the list first, and into the box there", async () => {
+      const PASTE = (text, on) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+        on.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      equal(await main.eval(`document.body.classList.contains("in-trash")`), true, "the trash is on show, as the test before left it");
+      const taken = await inPage((paste, text) => {
+        if (document.activeElement) document.activeElement.blur();
+        return new Function("return (" + paste + ")")()(text, document);
+      }, PASTE.toString(), "pasted onto the trash");
+      equal(taken, true, "the page takes the paste");
+      await main.waitFor(`!document.body.classList.contains("in-trash") && document.getElementById("msg").value === "pasted onto the trash"`, 10_000);
+      const back = await inPage(TRASH);
+      that(back.box && !back.on && back.channels.length === 1 && back.bar === null, "the list is on show again, with its box", JSON.stringify(back));
+
+      await inPage(() => {
+        document.getElementById("msg").value = "";
+        document.getElementById("msg").dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      equal(await inPage(BOX).then(box => box.text), "", "the box is empty again");
     });
 
     await test("the Join button's card says how another device joins, and the page has no box for it", async () => {

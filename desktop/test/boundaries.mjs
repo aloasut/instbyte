@@ -425,7 +425,7 @@ export async function run() {
         equal(await res.text(), "content of " + item.sent, "same bytes back");
       }
 
-      for (const item of stored) equal((await files.req("DELETE", `/item/${item.id}`)).status, 200, `delete ${item.sent}`);
+      for (const item of stored) equal((await files.req("DELETE", `/item/${item.id}?forever=1`)).status, 200, `delete ${item.sent}`);
       equal(files.files().length, 0, "deleting the items empties the folder, month folders included");
     });
 

@@ -1,4 +1,4 @@
-require("./cleanup");
+const cleanup = require("./cleanup");
 const fs = require("fs");
 const os = require("os");
 const crypto = require("crypto");
@@ -30,6 +30,9 @@ const CLIENT_DIR = path.join(__dirname, "../client");
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
+// A pass that took something out of the trash tells the pages, so that the
+// count on the trash's button does not show what is no longer there.
+cleanup.onTrashChanged(() => io.emit("trash-changed"));
 
 // Every connection the server accepted, websockets included, for the day it
 // shuts down (see there).
@@ -756,6 +759,10 @@ function scopeOf(item) {
 
 const entryMark = row => (row.group_id ? "g" + row.group_id : "i" + row.id);
 
+// What the delete icon sent to the trash carries a time; what is shared does not.
+const IN_TRASH = "deleted_at IS NOT NULL";
+const LIVE = "deleted_at IS NULL";
+
 // The rows of one entry as the page shows them: the note, then the files in
 // the order they were sent.
 function inEntryOrder(rows) {
@@ -785,47 +792,76 @@ function queryAll(sql, params) {
   return new Promise((resolve, reject) => db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
 }
 
+// One statement, run to its end.
+function run(sql, params) {
+  return new Promise((resolve, reject) => db.run(sql, params || [], err => (err ? reject(err) : resolve())));
+}
+
 // No more placeholders than this in one IN (…): a build of SQLite from before
 // 3.32 takes 999.
 const IN_CHUNK = 500;
 
+/* The rows of the entries named by their marks. `channel` is one channel; null
+ when the marks carry their own — the channel, a line break, the entry's mark —
+ as they do where every channel is read at once, the trash. */
 async function rowsOfEntries(channel, marks) {
+  const wanted = new Map();
+  for (const mark of marks) {
+    const owner = channel === null ? mark.slice(0, mark.indexOf("\n")) : channel;
+    const entry = channel === null ? mark.slice(mark.indexOf("\n") + 1) : mark;
+    if (!wanted.has(owner)) wanted.set(owner, []);
+    wanted.get(owner).push(entry);
+  }
+
   const rows = [];
-  for (let i = 0; i < marks.length; i += IN_CHUNK) {
-    const part = marks.slice(i, i + IN_CHUNK);
-    rows.push(...await queryAll(
-      `SELECT * FROM items WHERE channel=? AND ${ENTRY_OF} IN (${part.map(() => "?").join(",")})`,
-      [channel, ...part]));
+  for (const [owner, entries] of wanted) {
+    for (let i = 0; i < entries.length; i += IN_CHUNK) {
+      const part = entries.slice(i, i + IN_CHUNK);
+      rows.push(...await queryAll(
+        `SELECT * FROM items WHERE channel=? AND ${ENTRY_OF} IN (${part.map(() => "?").join(",")})`,
+        [owner, ...part]));
+    }
   }
   return rows;
 }
 
-/* The entries of a channel with the rows of each.
+/* The entries of a channel with the rows of each — or, `channel` null, of
+ every channel at once, as the trash is read.
      where, args         — narrows the rows first, as "AND pinned=0" does
      having, havingArgs  — keeps entries by what they hold, as a day does by its first row
      order               — over the entries: MAX(pinned), MIN(created_at), MIN(id)
      limit, offset       — a page of entries; neither, for all of them
      most                — counts no further than this; the total is a floor then
+     trashed             — reads what the delete icon sent away, not what is shared
    Resolves to { rows, total }: the rows of those entries, in the order the page
    shows them, and how many entries matched altogether. */
-async function readEntries(channel, { where = "", args = [], having = "", havingArgs = [], order = "", limit, offset = 0, most } = {}) {
+async function readEntries(channel, { where = "", args = [], having = "", havingArgs = [], order = "", limit, offset = 0, most, trashed = false } = {}) {
+  const everywhere = channel === null;
+  const place = everywhere ? "1=1" : "channel=?";
+  // An entry is told apart by its mark — and by its channel too, where every channel is read.
+  const group = everywhere ? `channel, ${ENTRY_OF}` : ENTRY_OF;
+  const key = everywhere ? `channel || char(10) || ${ENTRY_OF}` : ENTRY_OF;
+  const of = everywhere ? [] : [channel];
+  // What is shared, or what is in the trash — never both in one list.
+  const rowsWhere = `WHERE ${place} AND ${trashed ? IN_TRASH : LIVE} ${where}`;
+
   const counted = await queryAll(
     `SELECT COUNT(*) AS total FROM (
-       SELECT 1 FROM items WHERE channel=? ${where} GROUP BY ${ENTRY_OF} ${having} ${Number.isInteger(most) ? "LIMIT ?" : ""})`,
-    [channel, ...args, ...havingArgs, ...(Number.isInteger(most) ? [most] : [])]);
+     SELECT 1 FROM items ${rowsWhere} GROUP BY ${group} ${having} ${Number.isInteger(most) ? "LIMIT ?" : ""})`,
+    [...of, ...args, ...havingArgs, ...(Number.isInteger(most) ? [most] : [])]);
   const total = counted[0].total;
   if (!total) return { rows: [], total: 0 };
 
   const paged = Number.isInteger(limit);
   const entries = await queryAll(
-    `SELECT ${ENTRY_OF} AS entry FROM items WHERE channel=? ${where}
-     GROUP BY entry ${having} ${order} ${paged ? "LIMIT ? OFFSET ?" : ""}`,
-    [channel, ...args, ...havingArgs, ...(paged ? [limit, offset] : [])]);
+    `SELECT ${key} AS entry FROM items ${rowsWhere}
+     GROUP BY ${group} ${having} ${order} ${paged ? "LIMIT ? OFFSET ?" : ""}`,
+    [...of, ...args, ...havingArgs, ...(paged ? [limit, offset] : [])]);
 
   const marks = entries.map(entry => entry.entry);
   const byEntry = new Map();
   for (const row of await rowsOfEntries(channel, marks)) {
-    const mark = entryMark(row);
+    const mark = everywhere ? row.channel + "\n" + entryMark(row) : entryMark(row);
     if (!byEntry.has(mark)) byEntry.set(mark, []);
     byEntry.get(mark).push(row);
   }
@@ -833,25 +869,124 @@ async function readEntries(channel, { where = "", args = [], having = "", having
 }
 
 /* DELETE ITEM */
-// An entry goes as a whole: a note takes the files it was sent with.
+// The delete icon destroys nothing. The entry goes to the trash — in no list
+// from now on, its files kept — where it can be looked at and put back until
+// the trash is emptied, or it reaches the retention time. What a script wants
+// gone at once, files and all, asks for that: `?forever=1`. Either way an
+// entry goes as a whole: a note takes the files it was sent with.
 app.delete("/item/:id", (req, res) => {
   const id = req.params.id;
+  const forever = req.query.forever === "1";
 
   db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
     if (!item) return res.sendStatus(404);
+    const scope = scopeOf(item);
+
+    const done = () => res.sendStatus(200);
+    const failed = () => res.sendStatus(500);
+    if (forever) return removeForGood(scope).then(done, failed);
+    if (item.deleted_at) return res.sendStatus(200); // there already
+    return moveToTrash(scope).then(done, failed);
+  });
+});
+
+// An entry to the trash: unseen from now on and unpinned — a pin is a promise
+// to keep, and this one was deleted on purpose — and its note's document
+// leaves the folder with it. The files stay: they are what "put back" needs.
+async function moveToTrash(scope) {
+  const members = await queryAll(`SELECT * FROM items WHERE ${scope.sql}`, scope.args);
+  await run(`UPDATE items SET deleted_at=?, pinned=0 WHERE ${scope.sql}`, [Date.now(), ...scope.args]);
+  const notes = members.filter(member => member.type === "text");
+  if (notes.length) await storage.deleteStoredFiles(notes);
+  members.forEach(member => seenBy.delete(member.id));
+  members.forEach(member => io.emit("delete-item", member.id));
+  io.emit("trash-changed");
+  return members;
+}
+
+// Remove for good what a scope names: the files, the rows, and what the pages
+// show of them.
+async function removeForGood(scope) {
+  const members = await queryAll(`SELECT id, file_path, filename, deleted_at FROM items WHERE ${scope.sql}`, scope.args);
+  await storage.deleteStoredFiles(members);
+  await run(`DELETE FROM items WHERE ${scope.sql}`, scope.args);
+  members.forEach(member => seenBy.delete(member.id));
+  if (members.some(member => member.deleted_at)) io.emit("trash-changed");
+  else members.forEach(member => io.emit("delete-item", member.id));
+  return members;
+}
+
+/* PUT BACK */
+// Out of the trash as a whole, to the channel it came from — and its note's
+// document is written again.
+app.post("/item/:id/restore", (req, res) => {
+  const id = req.params.id;
+
+  db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
+    if (!item || !item.deleted_at) return res.sendStatus(404);
 
     const scope = scopeOf(item);
-    db.all(`SELECT id, file_path, filename FROM items WHERE ${scope.sql}`, scope.args, (err, members) => {
-      if (err || !members) return res.sendStatus(500);
-      storage.deleteStoredFiles(members).then(() => {
-        db.run(`DELETE FROM items WHERE ${scope.sql}`, scope.args, () => {
-          members.forEach(member => seenBy.delete(member.id));
-          members.forEach(member => io.emit("delete-item", member.id));
+    db.run(`UPDATE items SET deleted_at=NULL WHERE ${scope.sql}`, scope.args, err => {
+      if (err) return res.sendStatus(500);
+      db.all(`SELECT * FROM items WHERE ${scope.sql}`, scope.args, (err, members) => {
+        if (err || !members) return res.sendStatus(500);
+        storage.resyncTextMirrors(db, members.filter(member => member.type === "text")).then(() => {
+          io.emit("item-restored", { id: item.id, channel: item.channel });
+          io.emit("trash-changed");
           res.sendStatus(200);
         });
       });
     });
   });
+});
+
+/* TRASH */
+// How many entries the trash holds, for the count on its button.
+app.get("/trash/count", (req, res) => {
+  db.get(`SELECT COUNT(*) AS total FROM (SELECT 1 FROM items WHERE ${IN_TRASH} GROUP BY channel, ${ENTRY_OF})`, (err, row) => {
+    if (err || !row) return res.status(500).json({ error: "DB error" });
+    res.json({ total: row.total });
+  });
+});
+
+// What the delete icon sent there: every channel, an entry at a time, newest
+// deleted first, a page at a time — read as a channel is.
+app.get("/trash", async (req, res) => {
+  // Page 1 whenever the number is missing or nonsense, as for a channel.
+  const page = Math.min(Math.max(Math.floor(parseInt(req.query.page, 10) || 1), 1), 1000000);
+  const limit = 10;
+  const offset = (page - 1) * limit;
+
+  try {
+    const found = await readEntries(null, {
+      trashed: true,
+      order: "ORDER BY MIN(deleted_at) DESC, MIN(id) DESC",
+      limit, offset,
+    });
+    res.json({ items: found.rows, hasMore: offset + limit < found.total, page, total: found.total });
+  } catch (err) {
+    return res.status(500).json({ error: "DB error" });
+  }
+});
+
+// Empty the trash: everything in it for good, files and all. What is shared
+// is not touched.
+app.delete("/trash", async (req, res) => {
+  try {
+    const rows = await queryAll(`SELECT id, file_path, filename FROM items WHERE ${IN_TRASH}`);
+    await storage.deleteStoredFiles(rows);
+    // By id, not "whatever is in the trash by now": an entry sent there while
+    // the files were being removed keeps its own.
+    for (let i = 0; i < rows.length; i += IN_CHUNK) {
+      const part = rows.slice(i, i + IN_CHUNK);
+      await run(`DELETE FROM items WHERE id IN (${part.map(() => "?").join(",")})`, part.map(row => row.id));
+    }
+    rows.forEach(row => seenBy.delete(row.id));
+    if (rows.length) io.emit("trash-changed");
+    res.json({ removed: rows.length });
+  } catch (err) {
+    return res.status(500).json({ error: "DB error" });
+  }
 });
 
 /* PIN */
@@ -860,7 +995,7 @@ app.post("/pin/:id", (req, res) => {
   const id = req.params.id;
 
   db.get(`SELECT * FROM items WHERE id=?`, [id], (err, item) => {
-    if (!item) return res.sendStatus(200);
+    if (!item || item.deleted_at) return res.sendStatus(200);
 
     const scope = scopeOf(item);
     db.run(`UPDATE items SET pinned=? WHERE ${scope.sql}`, [item.pinned ? 0 : 1, ...scope.args], () => {
@@ -948,7 +1083,7 @@ app.get("/timeline/:channel", (req, res) => {
     `SELECT strftime('%Y-%m-%d', first_at / 1000, 'unixepoch', 'localtime') AS day,
             COUNT(*) AS count
      FROM (SELECT MIN(created_at) AS first_at FROM items
-           WHERE channel=? AND typeof(created_at) = 'integer' AND created_at > 0
+           WHERE channel=? AND deleted_at IS NULL AND typeof(created_at) = 'integer' AND created_at > 0
            GROUP BY ${ENTRY_OF})
      GROUP BY day
      ORDER BY day DESC`,
@@ -990,23 +1125,33 @@ app.get("/search/:channel/:q", async (req, res) => {
 });
 
 /* GLOBAL SEARCH */
+// What the box finds in every channel at once: the first SEARCH_LIMIT entries,
+// each whole. The entries are found in one read, and their rows in one read a
+// channel — a read per entry made a search that matched a hundred of them take
+// the better part of a second on a long history.
 app.get("/search/:q", async (req, res) => {
   const q = req.params.q;
 
   try {
     const found = await queryAll(
       `SELECT channel, ${ENTRY_OF} AS entry FROM items
-       WHERE content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\'
+       WHERE deleted_at IS NULL AND (content LIKE ? ESCAPE '\\' OR filename LIKE ? ESCAPE '\\')
        GROUP BY channel, entry
        ORDER BY channel ASC, MAX(pinned) DESC, MIN(created_at) DESC, MIN(id) DESC
        LIMIT ?`,
       [likePattern(q), likePattern(q), SEARCH_LIMIT + 1]);
 
     const truncated = found.length > SEARCH_LIMIT;
-    const rows = [];
-    for (const entry of truncated ? found.slice(0, SEARCH_LIMIT) : found) {
-      rows.push(...inEntryOrder(await rowsOfEntries(entry.channel, [entry.entry])));
+    const kept = truncated ? found.slice(0, SEARCH_LIMIT) : found;
+    // An entry is told apart by its channel and its mark, as every channel is read at once.
+    const key = (channel, mark) => channel + "\n" + mark;
+    const ofEntry = new Map();
+    for (const row of await rowsOfEntries(null, kept.map(entry => key(entry.channel, entry.entry)))) {
+      const at = key(row.channel, entryMark(row));
+      if (!ofEntry.has(at)) ofEntry.set(at, []);
+      ofEntry.get(at).push(row);
     }
+    const rows = kept.flatMap(entry => inEntryOrder(ofEntry.get(key(entry.channel, entry.entry)) || []));
     if (truncated) res.set("X-Search-Truncated", "1");
     res.json(rows);
   } catch (err) {
@@ -1082,6 +1227,8 @@ app.delete("/channels/:name", (req, res) => {
         storage.deleteStoredFiles(rows).then(() => {
           db.run("DELETE FROM items WHERE channel=?", [name], () => {
             db.run("DELETE FROM channels WHERE name=?", [name], () => {
+              // What it held in the trash went with it.
+              io.emit("trash-changed");
               io.emit("channel-deleted", { name });
               res.sendStatus(200);
             });
@@ -1100,11 +1247,11 @@ app.post("/channels/:name/clear", channelLimiter, (req, res) => {
   // the file-cleanup pattern used by single-item and whole-channel delete.
   // Only what finds the files is read — not the text of four thousand notes —
   // and they go in batches, so the server keeps answering while it is done.
-  db.all("SELECT id, file_path, filename FROM items WHERE channel=? AND pinned=0", [name], (err, rows) => {
+  db.all("SELECT id, file_path, filename FROM items WHERE channel=? AND pinned=0 AND deleted_at IS NULL", [name], (err, rows) => {
     if (err) return res.status(500).json({ error: "DB error" });
 
     storage.deleteStoredFiles(rows).then(() => {
-      db.run("DELETE FROM items WHERE channel=? AND pinned=0", [name], function (err) {
+      db.run("DELETE FROM items WHERE channel=? AND pinned=0 AND deleted_at IS NULL", [name], function (err) {
         if (err) return res.status(500).json({ error: "Clear failed" });
 
         rows.forEach(item => seenBy.delete(item.id));
@@ -1135,7 +1282,7 @@ app.patch("/item/:id/move", (req, res) => {
       // By group alone: the channel a scope carries is the one they are leaving.
       const scope = item && item.group_id ? { sql: "group_id=?", args: [item.group_id] } : { sql: "id=?", args: [id] };
 
-      db.run(`UPDATE items SET channel=? WHERE ${scope.sql}`, [channel, ...scope.args], function (err) {
+      db.run(`UPDATE items SET channel=? WHERE ${scope.sql} AND deleted_at IS NULL`, [channel, ...scope.args], function (err) {
         if (err) return res.status(500).json({ error: "Move failed" });
         // Read again: they are in the new channel now, which is where the scope finds them.
         db.all(`SELECT * FROM items WHERE channel=? AND ${scope.sql}`, [channel, ...scope.args], (err, members) => {
@@ -1160,7 +1307,7 @@ app.patch("/item/:id/title", (req, res) => {
   const trimmed = cut(title.trim(), 100);
 
   db.run(
-    "UPDATE items SET title=? WHERE id=?",
+    "UPDATE items SET title=? WHERE id=? AND deleted_at IS NULL",
     [trimmed, id],
     function (err) {
       if (err) return res.status(500).json({ error: "Update failed" });
@@ -1183,7 +1330,7 @@ app.patch("/item/:id/content", (req, res) => {
 
   const editedAt = Date.now();
   db.run(
-    "UPDATE items SET content=?, edited_at=? WHERE id=? AND type='text'",
+    "UPDATE items SET content=?, edited_at=? WHERE id=? AND type='text' AND deleted_at IS NULL",
     [content.trim(), editedAt, id],
     function (err) {
       if (err) return res.status(500).json({ error: "Update failed" });

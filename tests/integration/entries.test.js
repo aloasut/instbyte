@@ -426,12 +426,12 @@ describe('files that share a name', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('an entry is changed as a whole', () => {
-  it('is deleted as a whole, whoever of it is named — rows, files and document', async () => {
+  it('is removed for good as a whole, whoever of it is named — rows, files and document', async () => {
     const { res } = await sendEntry()
     const files = res.body.items.filter(row => row.type === 'file')
 
-    // A file of the entry, not its note.
-    expect((await request(getApp()).delete('/item/' + files[1].id)).status).toBe(200)
+    // A file of the entry, not its note — and gone at once, not to the trash.
+    expect((await request(getApp()).delete('/item/' + files[1].id + '?forever=1')).status).toBe(200)
 
     expect(await rows()).toEqual([])
     for (const row of res.body.items) expect(fs.existsSync(abs(row.file_path))).toBe(false)

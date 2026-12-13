@@ -49,11 +49,13 @@ Phones and tablets get a layout of their own and can be added to the home screen
 - **Read it in place.** Markdown, syntax-highlighted code, images, video, audio, PDFs and text files open in the page, with nothing to download first.
 - **Find it again.** Full-text search across all channels. Channels in any language, with optional titles. Pinned items survive *Clear channel* and automatic cleanup.
 - **Share from the terminal as well.** `instbyte send` and `instbyte watch` reach the app's server with `--server http://localhost:<port>`.
-- **Change your mind.** A deleted item can be brought back, and a note can be edited where it lies.
+- **Change your mind.** The delete icon sends a record to the trash, not away: undo it from the line at the bottom for a few seconds, or open the trash — the button at the end of the channel bar, with a count — to look at what is in there, copy it, or put it back. A note can also be edited where it lies.
 - **Broadcast your screen**, live, to everyone who has the page open.
 - **See who is there.** How many devices are connected, and how many have read an item.
 
 <img src="docs/screenshots/day.webp" alt="A day opened from the timeline — Friday, 11 December 2026, with twelve items — the first of them unfolded to show highlighted TypeScript code.">
+
+<img src="docs/screenshots/trash.webp" alt="The trash, opened from its button at the end of the channel bar — the count is on the button: eight deleted records, each with the channel it came from; one note unfolded, and every row with Copy and Put back. Empty trash sits above the list.">
 
 ## Dark mode
 
@@ -129,6 +131,8 @@ Data and settings live in the folder you run it from. For a passphrase, retentio
 
 Files are filed by year and month. Files in `uploads/` that Instbyte did not write are never touched. A file pasted or dropped into the box is written to `.tmp/` at once, and moved into `uploads/` when it is sent.
 
+A record in the trash is still in the folder. Its note's `.md` leaves `uploads/` when it is deleted — the folder holds what is shared — and is written again when the record is put back; its files stay where they are, so putting it back is a moment's work.
+
 ## How it works
 
 ```
@@ -170,6 +174,7 @@ The main window shows the web UI from `http://localhost:<port>`. Every other dev
 - **It is plain HTTP, for a network you trust.** Notes and files go only between your Mac and the devices that connect to it. To reach it from outside, put it behind a reverse proxy — see the [Deployment Guide](docs/deployment.md#reverse-proxy).
 - **Broadcast opens your browser.** The app's own window cannot capture a screen, so **Broadcast** opens the page at `http://localhost:<port>` in your default browser, where it can. Everyone else watches from their browser.
 - **A file in the box is already on your Mac.** The browser does not keep it: a pasted or dropped file goes to `.tmp/` in the data folder at once, and into `uploads/` only when it is sent, so nothing is shared before you send. A chip taken out of the box deletes its file. One left in a box that is never sent goes with the next cleanup, after the retention time. The box is remembered by the browser it was typed in: a reload loses nothing, but a draft does not show on other devices.
+- **The trash is emptied by you, or by time.** *Empty trash* asks first, then removes what is in it for good. The retention time applies to the trash as to everything else: a record goes when it is as old as the retention time, however recently it was deleted — with the default 24 hours, that can be soon after. *Clear channel* is not the trash: it removes at once, keeps what is pinned, and leaves what is already in the trash. For scripts, `DELETE /item/<id>` sends a record to the trash and `POST /item/<id>/restore` brings it back; `DELETE /item/<id>?forever=1` removes it at once, as before.
 - **Broadcast uses a public STUN server** by default, to find its way across subnets. On a network with no way out, set the ICE servers to `[]` under 高级.
 - **Built and tested on macOS 26 with Apple Silicon.** The bundle declares macOS 11 or later. Intel needs an `x86_64` build of the bundled server.
 - **The page has no bridge into the app.** It is served to every device on the network, so it is given none: what it can do is follow a link such as `instbyte://settings`, which the app answers and never navigates to.

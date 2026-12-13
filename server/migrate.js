@@ -75,9 +75,13 @@ async function migrateLegacyFiles(db) {
 /* STEP 2 — TEXT MIRRORS
  Write a mirror for text items that never had one, and rewrite any that no
  longer match their row. Compares the full document, so a mirror that is
- already current costs one small read and no write. */
+ already current costs one small read and no write. Only what is shared is
+ mirrored: the document of an entry in the trash is written when it is put
+ back. */
 async function reconcileTextMirrors(db) {
-  const rows = await all(db, `SELECT * FROM items WHERE type='text'`);
+  // What is shared: an entry in the trash has no document in the folder until
+  // it is put back.
+  const rows = await all(db, `SELECT * FROM items WHERE type='text' AND deleted_at IS NULL`);
   return storage.resyncTextMirrors(db, rows);
 }
 

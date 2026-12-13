@@ -17,7 +17,7 @@ import { createRequire } from 'module'
 
 const require = createRequire(import.meta.url)
 
-let db, seenBy, purgeExpired, tmpDir
+let db, seenBy, cleanup, purgeExpired, tmpDir
 
 function dbRun(sql, params = []) {
   return new Promise((resolve, reject) => {
@@ -57,7 +57,8 @@ beforeAll(async () => {
 
   db = require('../../server/db.js')
   seenBy = require('../../server/seen.js')
-  ;({ purgeExpired } = require('../../server/cleanup.js'))
+  cleanup = require('../../server/cleanup.js')
+  purgeExpired = cleanup.purgeExpired
 
   await waitForDbReady()
 })
@@ -187,5 +188,70 @@ describe('cleanup — an entry goes as a whole, and so does what was never sent'
     }
     expect(fs.existsSync(stale)).toBe(false)
     expect(fs.existsSync(fresh)).toBe(true)
+  })
+})
+describe('cleanup — the trash is kept no longer than anything else', () => {
+  // Read when a test runs: beforeAll is what points them at the temp folder.
+  const uploads = () => process.env.INSTBYTE_UPLOADS
+  const file = '2020/01/1577836800000-a1b2c3-old.txt'
+  const told = []
+
+  beforeAll(() => {
+    // What the server does: a pass that took something out of the trash says so.
+    cleanup.onTrashChanged(() => told.push('trash'))
+  })
+
+  beforeEach(() => {
+    fs.rmSync(path.join(uploads(), '2020'), { recursive: true, force: true })
+    told.length = 0
+  })
+
+  // A deleted entry — a note and its file — created and deleted at the given times.
+  async function deletedEntry(createdAt, deletedAt) {
+    fs.mkdirSync(path.dirname(path.join(uploads(), file)), { recursive: true })
+    fs.writeFileSync(path.join(uploads(), file), 'old')
+    await dbRun(
+      `INSERT INTO items (type, content, channel, pinned, created_at, deleted_at)
+       VALUES ('text', 'deleted', 'general', 0, ?, ?)`,
+      [createdAt, deletedAt]
+    )
+    await dbRun(
+      `INSERT INTO items (type, filename, file_path, channel, pinned, created_at, deleted_at)
+       VALUES ('file', 'old.txt', ?, 'general', 0, ?, ?)`,
+      [file, createdAt, deletedAt]
+    )
+  }
+
+  it('takes a deleted entry that grew too old, its file with it, and says so', async () => {
+    await deletedEntry(1000, Date.now() - 1000)
+
+    await purgeExpired()
+
+    expect(await dbGet('SELECT COUNT(*) AS n FROM items')).toEqual({ n: 0 })
+    expect(fs.existsSync(path.join(uploads(), file))).toBe(false)
+    expect(told).toEqual(['trash'])
+  })
+
+  it('keeps a deleted entry that is still within the retention time, and says nothing', async () => {
+    const now = Date.now()
+    await deletedEntry(now, now)
+
+    await purgeExpired()
+
+    expect(await dbGet('SELECT COUNT(*) AS n FROM items')).toEqual({ n: 2 })
+    expect(fs.existsSync(path.join(uploads(), file))).toBe(true)
+    expect(told).toEqual([])
+  })
+
+  it('says nothing for what expired that was never in the trash', async () => {
+    await dbRun(
+      `INSERT INTO items (type, content, channel, pinned, created_at)
+       VALUES ('text', 'expired and shared to the end', 'general', 0, 1000)`
+    )
+
+    await purgeExpired()
+
+    expect(await dbGet('SELECT COUNT(*) AS n FROM items')).toEqual({ n: 0 })
+    expect(told).toEqual([])
   })
 })

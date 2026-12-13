@@ -47,6 +47,11 @@ db.serialize(() => {
   // share a group id. NULL on every row that is an entry of its own.
   db.run(`ALTER TABLE items ADD COLUMN group_id TEXT DEFAULT NULL`, () => { });
 
+  // When an entry was moved to the trash. NULL while it is shared; the moment
+  // the delete icon sent it there while it waits — to be put back, or removed
+  // for good when the trash is emptied.
+  db.run(`ALTER TABLE items ADD COLUMN deleted_at INTEGER DEFAULT NULL`, () => { });
+
   // Insert default channels if empty
   db.get("SELECT COUNT(*) as count FROM channels", (err, row) => {
     if (err) {

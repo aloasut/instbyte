@@ -290,7 +290,7 @@ describe('text mirrors on delete', () => {
         const { body } = await postText('short lived')
         expect(fs.existsSync(abs(body.file_path))).toBe(true)
 
-        await request(getApp()).delete(`/item/${body.id}`)
+        await request(getApp()).delete(`/item/${body.id}?forever=1`)
 
         expect(fs.existsSync(abs(body.file_path))).toBe(false)
         expect(listUploadTree()).toEqual([])
@@ -300,10 +300,10 @@ describe('text mirrors on delete', () => {
         const a = await postText('first')
         const b = await postText('second')
 
-        await request(getApp()).delete(`/item/${a.body.id}`)
+        await request(getApp()).delete(`/item/${a.body.id}?forever=1`)
         expect(fs.existsSync(abs(b.body.file_path))).toBe(true)
 
-        await request(getApp()).delete(`/item/${b.body.id}`)
+        await request(getApp()).delete(`/item/${b.body.id}?forever=1`)
         expect(fs.readdirSync(uploadsDir())).toEqual([])
     })
 

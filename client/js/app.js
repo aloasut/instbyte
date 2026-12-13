@@ -1002,9 +1002,6 @@ function closeMoreMenu() {
     openDropdown = null;
 }
 
-let pendingDeleteId = null;
-let pendingDeleteTimer = null;
-let pendingDeleteEl = null;
 
 function toggleMoveDropdown(e, id, currentChannel) {
     e.stopPropagation();
@@ -1135,15 +1132,21 @@ async function initName() {
 function highlight() {
     document.querySelectorAll(".channels button")
         .forEach(b => b.classList.remove("active"));
+    // No channel is the one on show while the trash is.
     const el = document.getElementById("ch-" + channel);
-    if (el) el.classList.add("active");
+    if (el && !inTrash()) el.classList.add("active");
+    // The trash is where the list is looking, or it is not — and the box is on show only outside it.
+    document.getElementById("trashBtn").classList.toggle("active", inTrash());
+    document.body.classList.toggle("in-trash", inTrash());
 }
 
 /* ── How the list is read ──────────────────────────────────────
    "live": the newest items first, older ones a page at a time. "day": one
-   day picked on the timeline beside the list — all of it. */
+   day picked on the timeline beside the list — all of it. "trash": what the
+   delete icon sent away, newest deleted first, out of every channel. */
 
 const view = { mode: "live", day: null };
+const inTrash = () => view.mode === "trash";
 
 // Only the latest request may draw: a channel switched, or a day picked,
 // while an earlier one was still on its way leaves nothing of that one.
@@ -1153,15 +1156,6 @@ let loadSeq = 0;
 let expandedId = null;
 
 function setChannel(c) {
-    // flush any pending delete before switching
-    if (pendingDeleteId !== null) {
-        clearTimeout(pendingDeleteTimer);
-        fetch("/item/" + pendingDeleteId, { method: "DELETE" });
-        pendingDeleteId = null;
-        pendingDeleteTimer = null;
-        pendingDeleteEl = null;
-        hideUndoToast();
-    }
     unreadChannels.delete(c); // clear unread when switching to channel
     channel = c;
     view.mode = "live";
@@ -1178,14 +1172,20 @@ async function load(resetPage = true) {
 
     const seq = ++loadSeq;
     const forChannel = channel;
-    const url = view.mode === "day"
-        ? `/items/${encodeURIComponent(channel)}?day=${view.day}`
-        : `/items/${encodeURIComponent(channel)}?page=${currentPage}`;
+    const url = view.mode === "trash"
+        ? `/trash?page=${currentPage}`
+        : view.mode === "day"
+            ? `/items/${encodeURIComponent(channel)}?day=${view.day}`
+            : `/items/${encodeURIComponent(channel)}?page=${currentPage}`;
     const res = await fetch(url).catch(() => null);
     const data = res && res.ok ? await res.json().catch(() => null) : null;
     if (seq !== loadSeq || forChannel !== channel || !data || !Array.isArray(data.items)) return;
 
     hasMoreItems = !!data.hasMore;
+    if (inTrash()) {
+        trashCount = data.total;
+        drawTrashCount();
+    }
 
     if (currentPage === 1) {
         render(data.items);
@@ -1214,8 +1214,11 @@ function showRange(data) {
         rangeShown = entriesOf(data.items).length;
         rangeTruncated = !!data.truncated;
     }
+    // A search shows every channel, so no one day — and not the trash — is on show while it is.
+    const listed = !searching();
     const bar = document.getElementById("rangeBar");
-    bar.hidden = !(view.mode === "day" && !searching());
+    bar.hidden = !(view.mode === "day" && listed);
+    showTrashBar(listed);
     if (bar.hidden) return;
 
     document.getElementById("rangeText").textContent = rangeTruncated
@@ -1359,7 +1362,7 @@ function drawTimeline(days) {
 // redraw — a timeline being read by hand is not to be pulled away.
 function markTimeline(follow = false) {
     const list = document.getElementById("tlList");
-    const day = searching() ? null : view.mode === "day" ? view.day : liveDay;
+    const day = searching() || inTrash() ? null : view.mode === "day" ? view.day : liveDay;
     let active = null;
 
     for (const entry of list.querySelectorAll(".tl-entry")) {
@@ -1664,10 +1667,10 @@ function collapseItems(except) {
     });
 }
 
-function buildItemEl(i, files = []) {
+function buildItemEl(i, files = [], { trashed = false } = {}) {
     const div = document.createElement("div");
-    div.className = "item" + (i.pinned ? " pinned" : "");
-    if (newItemIds.has(i.id) && !i.pinned) {
+    div.className = "item" + (i.pinned ? " pinned" : "") + (trashed ? " trashed" : "");
+    if (newItemIds.has(i.id) && !i.pinned && !trashed) {
         div.classList.add("item-new");
         setTimeout(() => {
             div.classList.remove("item-new");
@@ -1695,23 +1698,13 @@ function buildItemEl(i, files = []) {
            title="Preview"><i data-lucide="eye"></i></button>`
         : "";
 
-    div.innerHTML = `
-    <div class="item-top">
-        <span class="item-when">${i.pinned ? '<i data-lucide="pin" class="pin-mark"></i>' : ""}<span class="when"></span></span>
-        <div class="left">
-            <span class="item-thumb"></span>
-            <span class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></span>
-            <span class="item-line"></span>
-            <span class="entry-files" hidden></span>
-            <div class="item-body"></div>
-        </div>
-        <div class="item-meta">
-            <span class="uploader"></span>
-            <span class="seen-count" id="seen-${i.id}" style="display:none"><i data-lucide="eye"></i><span class="seen-num"></span></span>
-            ${getExpiryBadge(i.created_at)}
-        </div>
-        <div class="item-actions">
-            ${isFile ? "" : `<button class="icon-btn" data-copy="${i.id}" title="Copy"><i data-lucide="copy"></i></button>`}
+    // What can be done to the entry from its row. In the trash it is read —
+    // copied, looked into — and put back; nothing else is done to it there.
+    const actions = trashed
+        ? `${isFile ? "" : `<button class="icon-btn" data-copy="${i.id}" title="Copy"><i data-lucide="copy"></i></button>`}
+            ${contextualBtn}
+            <button class="icon-btn restore" onclick="restoreItem(${i.id})" title="Put back"><i data-lucide="undo-2"></i></button>`
+        : `            ${isFile ? "" : `<button class="icon-btn" data-copy="${i.id}" title="Copy"><i data-lucide="copy"></i></button>`}
             ${isFile ? "" : `<button class="icon-btn" onclick="editContent(${i.id})" title="Edit"><i data-lucide="pencil-line"></i></button>`}
             ${contextualBtn}
             <button class="icon-btn ${i.pinned ? "pinned" : ""}" onclick="pin(${i.id})" title="${i.pinned ? "Unpin" : "Pin"}">
@@ -1732,7 +1725,25 @@ function buildItemEl(i, files = []) {
                     <div class="dropdown-label">Move to</div>
                     <div class="move-list"></div>
                 </div>
-            </div>
+            </div>`;
+
+    div.innerHTML = `
+    <div class="item-top">
+        <span class="item-when">${i.pinned ? '<i data-lucide="pin" class="pin-mark"></i>' : ""}<span class="when"></span></span>
+        <div class="left">
+            <span class="item-thumb"></span>
+            <span class="item-title" id="item-title-${i.id}"${i.title ? "" : ' style="display:none"'}></span>
+            <span class="item-line"></span>
+            <span class="entry-files" hidden></span>
+            <div class="item-body"></div>
+        </div>
+        <div class="item-meta">
+            <span class="uploader"></span>
+            <span class="seen-count" id="seen-${i.id}" style="display:none"><i data-lucide="eye"></i><span class="seen-num"></span></span>
+            ${getExpiryBadge(i.created_at)}
+        </div>
+        <div class="item-actions">
+            ${actions}
         </div>
     </div>
     <div class="preview-panel" id="preview-${i.id}"></div>`;
@@ -1774,11 +1785,22 @@ function buildItemEl(i, files = []) {
     }
 
     // The channel is the item's own text: not spliced into an inline handler.
+    // (A row in the trash has no "more" menu to hand it to.)
     const channelOfItem = String(i.channel == null ? "" : i.channel);
-    div.querySelector(".more-btn").onclick = e => toggleMoreMenu(e, i.id, channelOfItem);
+    if (trashed) {
+        // Where it came from: the trash holds every channel's.
+        const from = document.createElement("span");
+        from.className = "item-channel";
+        from.textContent = channelOfItem;
+        from.title = "From " + channelOfItem;
+        div.querySelector(".item-meta").prepend(from);
+    }
+    const more = div.querySelector(".more-btn");
+    if (more) more.onclick = e => toggleMoreMenu(e, i.id, channelOfItem);
 
     if (i.id === expandedId) fillBody(div);
-    seenObserver.observe(div);
+    // Nothing in the trash is "seen": it is not shared.
+    if (!trashed) seenObserver.observe(div);
     return div;
 }
 
@@ -1958,10 +1980,10 @@ function render(data) {
     if (!data.length) {
         // Nothing of what was unfolded is left to unfold.
         expandedId = null;
-        el.innerHTML = `<div class="empty-state">Nothing here yet — type or paste in the box above, then press Enter</div>`;
+        el.innerHTML = emptyStateHTML();
         return;
     }
-    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files));
+    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files, { trashed: inTrash() }));
     safeCreateIcons(el);
     // The row that was unfolded is not on this page any more.
     if (expandedId !== null && !el.querySelector(".item.expanded")) expandedId = null;
@@ -1969,7 +1991,7 @@ function render(data) {
 
 function renderMore(data) {
     const el = document.getElementById("items");
-    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files));
+    for (const { lead, files } of entriesOf(data)) el.appendChild(buildItemEl(lead, files, { trashed: inTrash() }));
     safeCreateIcons(el);
 }
 
@@ -2268,6 +2290,42 @@ fileInput.onchange = () => {
 };
 document.getElementById("attachBtn").onclick = () => fileInput.click();
 
+/* ── The trash ─────────────────────────────────────────────────
+   The delete icon destroys nothing. The entry goes to the trash on the
+   server — in no list from then on — where it is looked at, put back, or
+   removed for good when the trash is emptied. For a few seconds after, the
+   line at the bottom of the window takes it back. */
+
+// How many entries the trash holds: on its button, and on the line above it.
+let trashCount = 0;
+
+// The entry last sent to the trash, while its line at the bottom is on show.
+let lastTrashed = null;
+let undoTimer = null;
+
+function emptyStateHTML() {
+    return inTrash()
+        ? `<div class="empty-state">Trash is empty</div>`
+        : `<div class="empty-state">Nothing here yet — type or paste in the box above, then press Enter</div>`;
+}
+
+// Gone from the list at once, and the day on show one fewer. False when there
+// was no such row here.
+function forgetRow(id) {
+    if (expandedId === Number(id)) expandedId = null;
+    const el = document.querySelector(`[data-item-id="${id}"]`);
+    if (!el) return false;
+    el.remove();
+    timelineChanged();
+    if (view.mode === "day") {
+        rangeShown = Math.max(0, rangeShown - 1);
+        showRange();
+    }
+    const items = document.getElementById("items");
+    if (items && !items.querySelector(".item")) items.innerHTML = emptyStateHTML();
+    return true;
+}
+
 async function del(id, pinned) {
     // pinned items keep confirm dialog
     if (pinned) {
@@ -2277,45 +2335,37 @@ async function del(id, pinned) {
             ok: "Delete", danger: true
         });
         if (!confirmed) return;
-        await fetch("/item/" + id, { method: "DELETE" });
+    }
+
+    forgetRow(id);
+    const res = await fetch("/item/" + id, { method: "DELETE" });
+    if (!res.ok) {
+        // It did not go: the list says what is true.
+        load();
         return;
     }
 
-    // if another delete is pending, execute it immediately (don't await — fire and forget)
-    if (pendingDeleteId !== null) {
-        clearTimeout(pendingDeleteTimer);
-        fetch("/item/" + pendingDeleteId, { method: "DELETE" });
-        pendingDeleteId = null;
-        pendingDeleteTimer = null;
-    }
+    // The count on the button is the server's to say: asked for at once, and
+    // not left to the word that comes over the connection.
+    trashChanged();
 
-    // optimistically remove from UI
-    const el = document.querySelector(`[data-item-id="${id}"]`);
-    if (el) {
-        pendingDeleteEl = el.outerHTML;
-        el.remove();
-    }
-
-    pendingDeleteId = id;
+    // The way back, for a few seconds.
+    lastTrashed = id;
+    document.getElementById("undoMsg").textContent = "Moved to Trash";
     showUndoToast();
-
-    pendingDeleteTimer = setTimeout(async () => {
-        await fetch("/item/" + pendingDeleteId, { method: "DELETE" });
-        pendingDeleteId = null;
-        pendingDeleteTimer = null;
-        pendingDeleteEl = null;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => {
+        lastTrashed = null;
         hideUndoToast();
     }, 5000);
 }
 
 function undoDelete() {
-    if (pendingDeleteId === null) return;
-    clearTimeout(pendingDeleteTimer);
-    pendingDeleteId = null;
-    pendingDeleteTimer = null;
-    pendingDeleteEl = null;
+    clearTimeout(undoTimer);
     hideUndoToast();
-    load(); // reload to restore item
+    if (lastTrashed === null) return;
+    restoreItem(lastTrashed);
+    lastTrashed = null;
 }
 
 function showUndoToast() {
@@ -2332,6 +2382,101 @@ function hideUndoToast() {
     const progress = document.getElementById("undoProgress");
     toast.classList.remove("show");
     progress.classList.remove("running");
+}
+
+// Out of the trash, to the channel it came from. What the server then tells
+// every page draws the lists again; the load here is for a page whose
+// connection is behind.
+async function restoreItem(id) {
+    const res = await fetch("/item/" + id + "/restore", { method: "POST" });
+    if (!res.ok) return;
+    trashChanged();
+    if (!inTrash()) {
+        load();
+        timelineChanged();
+    }
+}
+
+// The trash on show: what was deleted, newest first, out of every channel.
+// The box is not on show there — nothing is sent from the trash — and in its
+// place is a line that says how much it holds, with the way it is emptied.
+function openTrash() {
+    const search = document.getElementById("search");
+    if (search.value.trim()) search.value = "";
+
+    view.mode = "trash";
+    view.day = null;
+    expandedId = null;
+    closeTimeline();
+    highlight();
+    window.scrollTo({ top: 0 });
+    load();
+}
+
+// Something for the box — pasted, dropped, picked — while the trash is on
+// show: the box is not there, so back to the list first.
+function leaveTrashForBox() {
+    if (!inTrash()) return;
+    view.mode = "live";
+    view.day = null;
+    expandedId = null;
+    highlight();
+    load();
+}
+
+async function loadTrashCount() {
+    const res = await fetch("/trash/count").catch(() => null);
+    const data = res && res.ok ? await res.json().catch(() => null) : null;
+    if (!data || !Number.isInteger(data.total)) return;
+    trashCount = data.total;
+    drawTrashCount();
+    showTrashBar();
+}
+
+function drawTrashCount() {
+    const badge = document.getElementById("trashCount");
+    badge.textContent = trashCount > 99 ? "99+" : String(trashCount);
+    badge.hidden = trashCount === 0;
+    document.getElementById("trashBtn").title = trashCount
+        ? `Trash — ${trashCount} item${trashCount === 1 ? "" : "s"}`
+        : "Trash";
+}
+
+// The line above the trash list — only while that list is what is on show,
+// which a search interrupts, as it does a day.
+function showTrashBar(listed = !searching()) {
+    const bar = document.getElementById("trashBar");
+    bar.hidden = !(inTrash() && listed);
+    if (bar.hidden) return;
+    document.getElementById("trashText").textContent = trashCount
+        ? `Trash · ${trashCount} item${trashCount === 1 ? "" : "s"}`
+        : "Trash is empty";
+    document.getElementById("emptyTrashBtn").hidden = trashCount === 0;
+}
+
+// Something went into the trash, came out of it, or was taken from it — on
+// this page or another. Not on every message: a burst is one look.
+let trashTimer = null;
+function trashChanged() {
+    clearTimeout(trashTimer);
+    trashTimer = setTimeout(() => {
+        loadTrashCount();
+        if (inTrash()) load();
+    }, 150);
+}
+
+async function emptyTrash() {
+    const confirmed = await askConfirm({
+        title: "Empty the trash?",
+        message: `Everything in it — ${trashCount} item${trashCount === 1 ? "" : "s"} — is deleted for good.`,
+        ok: "Empty trash", danger: true
+    });
+    if (!confirmed) return;
+
+    const res = await fetch("/trash", { method: "DELETE" });
+    if (!res.ok) { say(await serverSays(res)); return; }
+    trashChanged();
+    if (inTrash()) load();
 }
 
 
@@ -2359,6 +2504,16 @@ async function logout() {
 
 socket.on("new-item", item => {
     if (document.getElementById("search").value.trim() !== "") return;
+
+    // The trash is on show: its list is not where a new entry goes. The
+    // channel it went to is marked, as one is that is not on show.
+    if (inTrash()) {
+        if (item.uploader !== uploader) {
+            unreadChannels.add(item.channel);
+            renderChannels();
+        }
+        return;
+    }
 
     if (item.channel === channel) {
         timelineChanged();
@@ -2421,24 +2576,30 @@ socket.on("new-item", item => {
 });
 
 socket.on("delete-item", id => {
-    // don't reload if this item is already removed or pending
-    if (id == pendingDeleteId) return;
-    if (expandedId === Number(id)) expandedId = null;
-    const el = document.querySelector(`[data-item-id="${id}"]`);
-    if (el) el.remove();
-    timelineChanged();
-    // One fewer on the day on show.
-    if (el && view.mode === "day") {
-        rangeShown = Math.max(0, rangeShown - 1);
-        showRange();
+    // Sent to the trash: it joins that list once the server has it.
+    if (inTrash()) {
+        trashChanged();
+        return;
     }
-
-    // show empty state if no items left
-    const items = document.getElementById("items");
-    if (items && !items.querySelector(".item")) {
-        items.innerHTML = `<div class="empty-state">Nothing here yet — type or paste in the box above, then press Enter</div>`;
-    }
+    forgetRow(id);
 });
+
+// Put back — here or on another page: back in its channel, and that channel
+// marked where it is not the one on show.
+socket.on("item-restored", ({ channel: backTo }) => {
+    if (backTo !== channel) {
+        unreadChannels.add(backTo);
+        renderChannels();
+    } else if (!inTrash()) {
+        load();
+        timelineChanged();
+    }
+    trashChanged();
+});
+
+// Something went into the trash, came out of it, or was taken from it.
+socket.on("trash-changed", trashChanged);
+
 
 socket.on("item-updated", ({ id, title, content, edited_at }) => {
     const itemEl = document.querySelector(`.item[data-item-id="${id}"]`);
@@ -2568,6 +2729,7 @@ async function runSearch(raw) {
 
     document.querySelectorAll(".channels button")
         .forEach(b => b.classList.remove("active"));
+    document.getElementById("trashBtn").classList.remove("active");
 
     document.getElementById("loadMoreWrapper").style.display = "none";
 
@@ -2605,6 +2767,9 @@ document.addEventListener("paste", e => {
     }
 
     const text = data.getData("text/plain") || data.getData("text") || "";
+
+    // The trash is on show and something is pasted: back to the list, where the box is.
+    if (inTrash() && (files.length || text)) leaveTrashForBox();
     // A file copied in Finder comes with its name as its text, and that is
     // no note. Text goes with files only when what was copied was more than
     // a file — a picture with its caption.
@@ -2818,6 +2983,8 @@ function updateSend() {
 // Files for the box — pasted, dropped, or picked. Each goes to the server
 // now and waits there; one at a time, its chip saying how far it is.
 function addFiles(files) {
+    // The box is not on show in the trash: back to the list first.
+    leaveTrashForBox();
     const added = [...files]
         .filter(file => file && typeof file.size === "number")
         .map(file => ({ name: file.name || "file", size: file.size, state: "uploading", progress: 0, file }));
@@ -3807,6 +3974,7 @@ socket.on('broadcast-reaction-received', ({ from }) => {
     await loadChannels();
     load();
     loadTimeline();
+    loadTrashCount();
     pageInfo = info;
     safeCreateIcons(document.querySelector(".shell"));
 
